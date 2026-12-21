@@ -1,0 +1,21 @@
+{
+  "SchemaVersion": 1,
+  "Modules": [
+    {
+      "InternalName": "BozjaDuo",
+      "Author": "fire",
+      "RepositoryURL": "https://github.com/DCritHitFireIV/OmniModules",
+      "Version": "1.1.0.46",
+      "ApiVersion": 1,
+      "MinimumOmniVersion": "1.2.2.6",
+      "File": "Modules/BozjaDuo.cs",
+      "Sha256": "216170A09444F99DE3393AA16AA7FC6C1336F5790DDAF637BC27F63505D1166B",
+      "Localization": {
+        "Source": {
+          "Title": "双人博兹雅堡垒追忆战",
+          "Description": "同机 2–8 人，按缺件投点、开箱。"
+        }
+      }
+    }
+  ]
+}
