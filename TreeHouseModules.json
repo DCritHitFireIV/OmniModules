@@ -5,11 +5,11 @@
       "InternalName": "BozjaDuo",
       "Author": "fire",
       "RepositoryURL": "https://github.com/DCritHitFireIV/OmniModules",
-      "Version": "1.1.0.48",
+      "Version": "1.1.0.49",
       "ApiVersion": 1,
       "MinimumOmniVersion": "1.2.2.6",
       "File": "Modules/BozjaDuo.cs",
-      "Sha256": "CB1BB9237E910444066721B0C286D4EDF1436350B2CB887E8BFD90C0C64CDBAE",
+      "Sha256": "4843D8A7B1F392460EF82982AB3E0D63F819CAEC414527837B9E6E1E2DE8CEE8",
       "Localization": {
         "Source": {
           "Title": "理想中的系列 自动博兹雅堡垒追忆战",

@@ -2907,6 +2907,352 @@ public sealed class BozjaDuo : OmniModuleBase
         }
     }
 
+    // One roster and one new native log cursor per round. The adapter only delivers
+    // validated /p rows, in order, with the local monotonic time of observation.
+    internal sealed class PartyWords
+    {
+        internal const string Legend="集 连刷 · 试 单次 · 准 输出 · 接 接刀 · 助 输出协助 · 守 接刀协助\n行 报名 · 应 确认参加 · 齐 不用再刷 · 开 可以开箱 · 收 核对分配 · 退 退出 · 停 本轮后停 · 限 达到上限";
+        internal const string Letters="集试准接助守行齐开收停应退限";
+        internal static bool Candidate(string? line)=>line is {Length:1} && Letters.Contains(line[0]);
+        internal readonly Roster Party;
+        internal readonly ulong[] Ids;
+        internal readonly Mode Mode;
+        internal enum Plan { Wait, Queue, End, Halt }
+        internal readonly Dictionary<ulong,string> Ready=new();
+        private const int EchoMs=9_000, AskMs=90_000, ReminderMs=18_000, EarlyMs=30_000, PhaseMs=300_000;
+        private readonly HashSet<ulong> standing=new(),received=new(),confirmed=new(),capped=new();
+        internal bool CheckIn=>Party.IsLeader?confirmed.Count==Ids.Length-1:confirmed.Contains(Party.Self);
+        internal bool CanLeave{get;private set;}
+        internal bool AtCap=>capped.Count!=0;
+        internal bool CapEcho=>capped.Contains(Party.Self);
+        internal long RepeatAt=ReminderMs;
+        private readonly Dictionary<ulong,long> early=new();
+        private readonly Dictionary<string,(long At,int Attempts,bool Pending)> requests=new();
+        private long clock,asked,instance,won,commit,report,opened,combatEnd;
+        private bool final,reminder,repeatDue,sampled,inside,combat,realChest;
+        private string mine="",verdict="",waitingVerdict="";
+        internal bool Requested=>asked!=0;
+        internal bool Last {get;private set;}
+        internal int Opening=>standing.Count;
+        internal int Receipts=>received.Count;
+        internal bool Open=>!Failed && won>0 && (standing.Count==Ids.Length || !Party.IsLeader && realChest);
+        // Only the leader may interact with a chest, and only after all snapshots.
+        // A follower with its own echo can also see an actual rollable coffer
+        // even if some earlier party lines were lost. This proves no allocation.
+        internal void ObserveChest(long now)
+        {
+            if(!Advance(now) || Party.IsLeader || !Settling || !Present(Party.Self))return;
+            realChest=true;
+            if(opened==0)opened=now;
+        }
+        internal bool Collected=>Open && received.Count==Ids.Length;
+        internal bool Present(ulong id)=>standing.Contains(id);
+        internal bool Reported(ulong id)=>received.Contains(id);
+        internal string Error{get;private set;}="";
+        internal bool Failed=>Error.Length!=0;
+        internal bool Matches(Roster party)=>party.HasLeader && party.Leader==Party.Leader &&
+            party.Self==Party.Self && party.SameParty(Party);
+        internal PartyWords(Roster party,Mode mode,long now)
+        {
+            if(!party.HasLeader || now<=0 || mode is not (Mode.Farm or Mode.Once))throw new ArgumentException();
+            Party=party;Mode=mode;clock=now;
+            Ids=Enumerable.Range(0,party.Count).Select(i=>party[i]).OrderBy(x=>x).ToArray();
+        }
+        internal string Ask=>Mode==Mode.Once?"试":"集";
+        internal static string Reply(Role role,bool needs)=>
+            role==Role.Catch?(needs?"接":"守"):role==Role.Damage?(needs?"准":"助"):"";
+        internal string Expected=>mine;
+        private void Fail(string text){if(!Failed)Error=text;}
+        private bool Participant(ulong id)=>asked!=0 && (id==Party.Leader || Ready.ContainsKey(id) || Present(id));
+        private bool Pending(string word)=>requests.TryGetValue(word,out var request) && request.Pending;
+        private bool Settling=>won!=0 && (!sampled || inside && !combat);
+
+        private bool Advance(long now)
+        {
+            if(Failed || now<clock)return false;
+            clock=now;
+            if(commit==0 && asked!=0 && now-asked>AskMs)Fail("等待小队准备超时");
+            if(commit!=0 && !final && now-commit>EchoMs)Fail("本轮准备结果已过期");
+            if(won!=0 && opened==0 && now-won>PhaseMs)Fail("等待全队开箱超时");
+            if(opened!=0 && !Collected && now-opened>PhaseMs)Fail("等待全队分配超时");
+            foreach(var pair in requests)
+            {
+                var request=pair.Value;
+                if(!request.Pending || request.Attempts<2 || now-request.At<=EchoMs)continue;
+                // A reminder only repeats an already witnessed fact. A missing
+                // repeat echo cannot erase the first echo or delay a valid verdict.
+                if(pair.Key==Ask && asked!=0 || pair.Key==mine && Ready.ContainsKey(Party.Self) ||
+                    pair.Key=="停" && Last)continue;
+                Fail("小队频道没有回显，已停刷");
+                break;
+            }
+            return !Failed;
+        }
+        private bool Available(string word,long now)
+        {
+            if(word=="停")return Participant(Party.Self) && !Last && verdict!="齐";
+            if(word=="应")return instance!=0 && !Party.IsLeader && won==0 && !CheckIn;
+            if(word=="退")return Party.IsLeader && Settling && Collected && !CanLeave;
+            if(word=="限")return Mode==Mode.Farm && Settling && !CapEcho;
+            if(word=="开")return Settling && !Present(Party.Self);
+            if(word=="收")return Settling && Open && report>0 && !Reported(Party.Self);
+            if(instance!=0 || commit!=0 || mine.Length==0 || Pending("停"))return false;
+            if(Party.IsLeader)
+                return word==Ask && (asked==0 || Ready.Count<Ids.Length && now-asked>=RepeatAt) ||
+                    word is "行" or "齐" && word==Outcome(now);
+            return asked>0 && word==mine && (!Ready.ContainsKey(Party.Self) || repeatDue);
+        }
+        internal bool CanSend(string word,long now)
+        {
+            if(!Candidate(word) || !Advance(now) || !Available(word,now))return false;
+            if(!requests.TryGetValue(word,out var old))return true;
+            // Leave no overlap between the two self-echo windows.
+            return old.Attempts<2 && now-old.At>=7_500 && (!old.Pending || now-old.At>EchoMs);
+        }
+        internal bool Reserve(string word,long now)
+        {
+            if(!CanSend(word,now))return false;
+            requests.TryGetValue(word,out var old);
+            requests[word]=(now,old.Attempts+1,true);
+            if(word==mine){repeatDue=false;waitingVerdict="";}
+            return true;
+        }
+        internal void SetReady(Role role,bool needs)
+        {
+            if(Failed || final)return;
+            var reply=Reply(role,Mode==Mode.Once || needs);
+            if(reply=="" || mine!="" && mine!=reply){Fail("分工或目标有变化，请重新启动");return;}
+            mine=reply;
+            if(Party.IsLeader)Ready[Party.Self]=reply;
+        }
+
+        // Call before reading each batch. An early "开" can race the local duty
+        // event only during the brief post-combat interval. It never opens a box.
+        internal void ObserveDuty(bool inDuty,bool inCombat,long now)
+        {
+            if(!Advance(now))return;
+            if(!inDuty || inCombat)
+            {
+                combatEnd=0;early.Clear();
+            }
+            else if(instance!=0 && inside && combat && won==0)combatEnd=now;
+            sampled=true;inside=inDuty;combat=inCombat;
+        }
+        private void Standing(ulong sender,long now)
+        {
+            if(standing.Add(sender) && standing.Count==Ids.Length)opened=now;
+        }
+        private void Verdict(string line,long now)
+        {
+            if(line=="齐" && (Mode==Mode.Once || mine is "准" or "接"))
+            {Fail("本人仍需刷取，请核对队伍");return;}
+            verdict=line;commit=now;
+        }
+
+        internal void Receive(ulong sender,string line,long now)
+        {
+            if(!Candidate(line) || !Party.Contains(sender) || !Advance(now))return;
+            bool self=Party.Self==sender;
+            if(self)
+            {
+                if((line is "开" or "收") && !Settling)return;
+                if(!requests.TryGetValue(line,out var sent) || !sent.Pending ||
+                    now<sent.At || now-sent.At>EchoMs)return;
+                requests[line]=(sent.At,sent.Attempts,false);
+            }
+            if(line=="停")
+            {
+                if(!Participant(sender) || verdict=="齐")return;
+                Last=true;
+                if(instance==0)Fail("队员已停刷，取消报名");
+                return;
+            }
+            if(line=="应")
+            {
+                if(won==0 && (instance>0 || verdict=="行" || Party.IsLeader && Pending("行")) &&
+                    sender!=Party.Leader && Ready.ContainsKey(sender))confirmed.Add(sender);
+                return;
+            }
+            if(instance!=0)
+            {
+                if(line=="退" && sender==Party.Leader && Settling && Open){CanLeave=true;return;}
+                if(line=="限" && inside && Mode==Mode.Farm){capped.Add(sender);return;}
+                if(line=="开")
+                {
+                    if(Settling)Standing(sender,now);
+                    else if(!self && won==0 && inside && !combat && combatEnd!=0 && now-combatEnd<=EarlyMs)
+                        early.TryAdd(sender,now);
+                }
+                else if(line=="收" && Settling && Open)received.Add(sender);
+                return;
+            }
+            if(commit!=0 || Pending("停"))return;
+            if(line is "集" or "试")
+            {
+                if(sender!=Party.Leader)return;
+                if(line!=Ask){Fail("队长选择的刷取方式不同");return;}
+                if(asked==0){asked=now;return;}
+                // The original call establishes the window. An actual second ask
+                // permits at most one repeat by a follower whose first echo arrived.
+                if(!self && !reminder && now-asked>=7_500)
+                {
+                    reminder=true;
+                    repeatDue=Ready.ContainsKey(Party.Self);
+                }
+                return;
+            }
+            if(asked==0)return;
+            if(line is "准" or "接" or "助" or "守")
+            {
+                if(sender==Party.Leader || self && line!=mine ||
+                    Mode==Mode.Once && line is "助" or "守")return;
+                if(Ready.TryGetValue(sender,out string? old) && old!=line)
+                {Fail("同一队员发出了不同的准备口令");return;}
+                Ready[sender]=line;
+                if(self && waitingVerdict!="")Verdict(waitingVerdict,now);
+                return;
+            }
+            if(line is not ("行" or "齐") || sender!=Party.Leader || mine=="")return;
+            if(self && Outcome(now)!=line){Fail("准备结果有变化");return;}
+            if(!Ready.ContainsKey(Party.Self))
+            {
+                // A leader can see our reply before our own log catches up.
+                // Only the matching, already-reserved local echo may unlock it.
+                if(!self && requests.TryGetValue(mine,out var reply) && reply.Pending &&
+                    now-reply.At<=EchoMs)
+                {
+                    if(waitingVerdict!="" && waitingVerdict!=line)Fail("队长的准备结果有变化");
+                    else waitingVerdict=line;
+                }
+                return;
+            }
+            Verdict(line,now);
+        }
+        internal string Outcome(long now)
+        {
+            if(!Party.IsLeader || Failed || asked==0 || now<clock || now-asked>AskMs ||
+                Ready.Count!=Ids.Length || commit!=0 || Pending("停"))return "";
+            if(Mode==Mode.Farm && !Ready.Values.Any(s=>s is "准" or "接"))return "齐";
+            if(Ready.Values.Count(s=>s is "接" or "守")!=1){Fail("全队只选一人接刀");return "";}
+            return "行";
+        }
+        internal Plan Resolve(long now)
+        {
+            if(!Advance(now))return Failed?Plan.Halt:Plan.Wait;
+            if(commit==0 || final || Pending("停"))return Plan.Wait;
+            final=true;
+            if(verdict=="齐")return Plan.End;
+            instance=now;return Plan.Queue;
+        }
+        internal void Victory(long now)
+        {
+            if(!Advance(now) || instance<=0 || won!=0){Fail("本轮通关顺序有误");return;}
+            won=now;
+            if(inside && !combat && combatEnd!=0 && now-combatEnd<=EarlyMs)
+                foreach(var row in early)
+                    if(now-row.Value<=EarlyMs)Standing(row.Key,now);
+            early.Clear();
+        }
+        internal void Verified(long now)
+        {
+            if(Advance(now) && Settling && Open && report==0)report=now;
+        }
+    }
+
+    // One line per player. The caller binds the native Party sender and current victory
+    // before collecting reports. Omitted items never count as a pass.
+    internal readonly record struct PartyReceipt(int Dropped, int Gained, int Passed)
+    {
+        private const string Parts = "头身手腿脚";
+        private bool Valid => Dropped is > 0 and <= 31 && BitOperations.PopCount((uint)Dropped) <= 3 &&
+            ((Gained | Passed) & ~Dropped) == 0 && (Gained & Passed) == 0;
+
+        internal string Text
+        {
+            get
+            {
+                if (!Valid) return "";
+                Span<char> line = stackalloc char[6];
+                int n = 0;
+                for (int kind = 0; kind < 3; kind++)
+                {
+                    int mask = kind == 0 ? Gained : kind == 1 ? Passed : Dropped & ~(Gained | Passed);
+                    if (kind != 0 && mask == 0) continue;
+                    line[n++] = "收弃余"[kind];
+                    for (int i = 0; i < Parts.Length; i++)
+                        if ((mask & (1 << i)) != 0) line[n++] = Parts[i];
+                }
+                return new string(line[..n]);
+            }
+        }
+
+        internal static bool Candidate(string? text) => TryParse(text, out _);
+
+        internal static bool TryParse(string? text, out PartyReceipt receipt)
+        {
+            receipt = default;
+            if (text == null || text.Length is < 2 or > 6 || text[0] != '收') return false;
+            int all = 0, won = 0, pass = 0, kind = 0, last = 0;
+            for (int i = 1; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (c is '弃' or '余')
+                {
+                    int next = c == '弃' ? 1 : 2;
+                    if (next <= kind || kind != 0 && last == 0) return false;
+                    kind = next;
+                    last = 0;
+                    continue;
+                }
+                int index = Parts.IndexOf(c);
+                if (index < 0) return false;
+                int bit = 1 << index;
+                if (bit <= last || (all & bit) != 0) return false;
+                all |= bit;
+                last = bit;
+                if (kind == 0) won |= bit;
+                if (kind == 1) pass |= bit;
+            }
+            var result = new PartyReceipt(all, won, pass);
+            if (last == 0 || !result.Valid) return false;
+            receipt = result;
+            return true;
+        }
+
+        internal static bool Agreed(Roster party, PartyReceipt mine,
+            IReadOnlyDictionary<ulong, PartyReceipt> reports, out int noDemand, out string why)
+        {
+            noDemand = 0;
+            why = "等待全队核对装备箱";
+            if (!party.HasLeader || !mine.Valid || reports == null || reports.Count > party.Count)
+                return false;
+            int won = mine.Gained, allPassed = mine.Passed, checkedIds = 0;
+            foreach (var pair in reports)
+            {
+                if (!party.Contains(pair.Key)) { why = "回执与队伍不符"; return false; }
+                var value = pair.Value;
+                if (pair.Key == party.Self)
+                {
+                    if (value != mine) { why = "本人回执与背包不符"; return false; }
+                    continue;
+                }
+                if (!value.Valid || value.Dropped != mine.Dropped)
+                { why = "装备箱部位不一致"; return false; }
+                if ((won & value.Gained) != 0)
+                { why = "同一装备箱有多名收件人"; return false; }
+                won |= value.Gained;
+                allPassed &= value.Passed;
+                checkedIds++;
+            }
+            if (checkedIds != party.Count - 1) return false;
+            if ((won | allPassed) != mine.Dropped)
+            { why = "仍有装备箱未确认入包或全员放弃"; return false; }
+            noDemand = allPassed;
+            why = $"已入包 {BitOperations.PopCount((uint)won)} 件，全员放弃 {BitOperations.PopCount((uint)allPassed)} 件";
+            return true;
+        }
+    }
+
     // A temporary role cannot follow a player to another team or leader.
     internal readonly record struct Choice(Role Role, Roster Roster)
     {
@@ -3290,6 +3636,39 @@ public sealed class BozjaDuo : OmniModuleBase
             return true;
         }
 
+#if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
+        // Requires the current, successful Prove. Chest is a slot bitmap here,
+        // whereas the message, gains and VerifyNoDemand use item-kind bitmaps.
+        internal bool TryPartyReceipt(in Signal me, out PartyReceipt receipt)
+        {
+            receipt = default;
+            if (broken || !clean || local == 0 || ordered.Length is < 1 or > 3 ||
+                me.Self != local || me.Generation != generation || me.Sequence != sequence ||
+                me.Round != round || me.Greed != (Seal | ordered.Length) ||
+                me.Index != ownBefore || me.Item != ownGains || me.Chest != ownPass ||
+                (ownGains & ownBefore) != 0 || (ownPass >> ordered.Length) != 0)
+                return false;
+            int dropped = 0, explicitPass = 0;
+            RollReceipts expected = default;
+            for (int i = 0; i < ordered.Length; i++)
+            {
+                var d = ordered[i];
+                if (!d.Valid || !d.IsCoffer || d.Count != 1 || d.ChestId != ordered[0].ChestId ||
+                    i > 0 && d.Index <= ordered[i - 1].Index) return false;
+                int bit = 1 << (int)(d.ItemId - 30137);
+                if ((dropped & bit) != 0) return false;
+                dropped |= bit;
+                bool passed = (ownPass & (1u << i)) != 0;
+                if (passed != passes.Contains((d.ChestId, d.Index))) return false;
+                if (passed) explicitPass |= bit;
+                expected.Add(d);
+            }
+            if (!expected.Equals(me.Receipts) || ((int)ownGains & (~dropped | explicitPass)) != 0)
+                return false;
+            receipt = new PartyReceipt(dropped, (int)ownGains, explicitPass);
+            return true;
+        }
+#endif
         // After sealing, Index only contains the pre-roll physical bag mask.
         // Agreed checks the seal, round, identities and actual passes before using this mask.
         internal static int NoDemand(ReadOnlySpan<Signal> rows)
@@ -9729,6 +10108,15 @@ public sealed class BozjaDuo : OmniModuleBase
         public bool OpenCoffers { get; set; } = true;
         public bool Qte { get; set; } = true;
         public bool OwnMovement { get; set; } = true; // 兼容旧配置，旧全局 false 不代表本角色选择了 BMR。
+        public Dictionary<ulong,bool> SameComputer {get;set;}=new();
+        internal bool ViaParty(ulong owner)=>owner==0 || SameComputer?.GetValueOrDefault(owner)!=true;
+        internal void SetComputer(ulong owner,bool same)
+        {
+            if(owner==0)return;
+            SameComputer??=new();
+            if(same)SameComputer[owner]=true;
+            else SameComputer.Remove(owner);
+        }
         public Dictionary<ulong,bool> PlayerRotation {get;set;}=new();
         public Dictionary<ulong,bool> PlayerMovement {get;set;}=new();
         public Dictionary<ulong,bool> SkipRepair {get;set;}=new();
@@ -9979,6 +10367,21 @@ public sealed class BozjaDuo : OmniModuleBase
         float width=ImGui.GetContentRegionAvail().X;
         bool wide=width>=unit*30;
         bool teamReady=s.Party.HasLeader;
+        bool viaParty=config.ViaParty(self);
+#if !BOZJA_CHECKS && !BOZJA_HOST_TEST
+        if(!idle)viaParty=s.ChannelActive;
+#endif
+        void ComputerChoice()
+        {
+            if(!idle)return;
+            RowTitle("队伍");
+            if(Choice("同一台电脑",!viaParty) && viaParty && self!=0)
+            {config.SetComputer(self,true);viaParty=false;changed=true;}
+            Inline();
+            if(Choice("不同电脑",viaParty) && !viaParty && self!=0)
+            {config.SetComputer(self,false);viaParty=true;changed=true;}
+            if(viaParty)Note("使用小队频道 /p 发送“收头弃身余脚”等消息同步进度。");
+        }
         void Join(float columns){if(width>unit*columns)Inline();}
         if(Pill("刷取###BzPlay",page==0))page=0;
         Inline();if(Pill("装备###BzGear",page==1))page=1;
@@ -10031,6 +10434,7 @@ public sealed class BozjaDuo : OmniModuleBase
                         else if(Button("选好了"))chooseJobs=false;
                     }
                 }
+                ComputerChoice();
                 if(teamReady)
                 {
                     RowTitle("分工");
@@ -10038,7 +10442,7 @@ public sealed class BozjaDuo : OmniModuleBase
                     Inline();if(Choice("输出",s.Selected==Role.Damage))s.Command("damage");
                     if(s.Selected==Role.None)Note("建议坦克接刀。能在拼刀前击杀，任选一人即可。");
                 }
-                else Note("请先在同一台电脑上组成 2–8 人小队。");
+                else Note("请先组成 2–8 人小队。");
                 if(!helper && !s.JobPrompt && s.Plan is {} goal && s.View is {} inv &&
                     goal.Owner==self && inv.Character==self && goal.TargetJobsMask==target)
                     ImGui.TextWrapped($"已收集 {goal.TargetOwned}/{goal.TargetTotal}    雕像 {inv.BagCount(BozjaLoot.Idol)?.ToString()??"—"}    背包空 {inv.BagFree} 格");
@@ -10059,14 +10463,15 @@ public sealed class BozjaDuo : OmniModuleBase
                 bool canStart=teamReady && s.Selected!=Role.None && (helper || !s.JobPrompt);
                 if(canStart)
                 {
-                    if(Pill(helper?"持续打工":"持续刷取",true,true))s.Command(!helper && s.RedeemChoice?"farm redeem":"farm");
-                    Inline();if(Button("只打一次"))s.Command("once");
+                    string via=viaParty?"party ":"";
+                    if(Pill(helper?"持续打工":"持续刷取",true,true))s.Command(via+(!helper && s.RedeemChoice?"farm redeem":"farm"));
+                    Inline();if(Button("只打一次"))s.Command(via+"once");
                 }
                 if(!helper)
                 {
                     if(canStart)Join(21);
                     if(Pill("查装备",!canStart,!canStart)){s.Command("scan");page=1;collectionTab=0;}
-                    if(canStart && s.RedeemChoice){Join(30);if(Button("只兑换"))s.Command("redeem");}
+                    if(canStart && !viaParty && s.RedeemChoice){Join(30);if(Button("只兑换"))s.Command("redeem");}
                 }
                 if(self!=0)
                 {
@@ -10118,14 +10523,27 @@ public sealed class BozjaDuo : OmniModuleBase
         }
         if(page==2)
         {
-            if(!teamReady)Note("请先在同一台电脑上组成 2–8 人小队。");
-            if(s.Board.Length>0)ImGui.TextWrapped(s.Board);
+            ComputerChoice();
+            if(viaParty)
+            {
+                ImGui.Spacing();
+                ImGui.TextUnformatted("小队频道 /p");
+                Note("集 连刷  ·  试 单次  ·  准 输出  ·  接 接刀  ·  助 输出协助  ·  守 接刀协助");
+                Note("行 报名  ·  应 确认参加  ·  开 可以开箱  ·  退 退出副本");
+                Note("齐 不用再刷  ·  限 达到上限  ·  停 本轮后停");
+                Note("收头弃身余脚  ·  头部已入包，身体已放弃，脚部未拿到。");
+                if(idle)Note("每人选好分工并开始。刷取时请勿手动发送口令。");
+            }
+            if(!teamReady)Note("请先组成 2–8 人小队。");
+            if(teamReady && viaParty && idle)
+                ImGui.TextWrapped(string.Join("　",s.Names.Select(x=>x.Value+(x.Key==s.Party.Leader?" ★":""))));
+            else if(s.Board.Length>0)ImGui.TextWrapped(s.Board);
             if(s.Active && s.Eta.Length>0)ImGui.TextWrapped(s.Eta);
             if(teamReady && idle)
             {
                 ImGui.Spacing();
-                Note("每人选好分工并启动，队长自动报名。");
-                if(s.Party.IsLeader)
+                if(!viaParty)Note("每人选好分工并启动，队长自动报名。");
+                if(!viaParty && s.Party.IsLeader)
                 {
                     RowTitle("记住接刀人");
                     int n=0;
@@ -10140,7 +10558,7 @@ public sealed class BozjaDuo : OmniModuleBase
                     }
                 }
                 if(Button("重选分工"))s.Command("clear");
-                if(s.Party.IsLeader && config.Catcher!=0)
+                if(!viaParty && s.Party.IsLeader && config.Catcher!=0)
                 {
                     Join(20);
                     if(Button("忘记分工"))
@@ -10248,7 +10666,7 @@ public sealed class BozjaDuo : OmniModuleBase
         session?.SetLocal(Role.None);
         if (JsonSerializer.Serialize(config)==JsonSerializer.Serialize(new Settings())) return false;
         config.Role=Role.None;config.Catcher=config.TeamLeader=0;config.Members=[];config.Reserve=5;config.Limit=0;config.GearRetries=3;config.GearTimeoutSeconds=30;
-        config.MinIdols=0;config.OwnMovement=true;config.PlayerMovement?.Clear();config.PlayerRotation?.Clear();config.SkipRepair?.Clear();config.GuardShock=true;config.GuardStack=true;config.Targets?.Clear();
+        config.MinIdols=0;config.SameComputer?.Clear();config.OwnMovement=true;config.PlayerMovement?.Clear();config.PlayerRotation?.Clear();config.SkipRepair?.Clear();config.GuardShock=true;config.GuardStack=true;config.Targets?.Clear();
         config.OpenCoffers=true;config.Qte=true;config.Preset="";
         return true;
     }
@@ -10385,7 +10803,465 @@ public sealed class BozjaDuo : OmniModuleBase
 #endif
 #endif
 
-    private const string Revision = "1.1.0.48";
+#if !BOZJA_CHECKS && !BOZJA_HOST_TEST
+    // Framework thread only. Owner explicitly opts in, starts a new round and binds peers.
+    // A submitted command is not an acknowledgement. Even self must echo from the game's log.
+    private sealed class PartyPost : IDisposable
+    {
+        // Always use the explicit native party command. A command-alias module
+        // can rewrite it before the game receives it. Never fall back to plain text.
+        internal static bool Route(out string detail)
+        {
+            detail="无法确认小队频道 /p，已停止同步";
+            try
+            {
+                var pi=DalamudServices.PluginInterface;
+                var routes=pi.GetIpcSubscriber<string,bool?>("DailyRoutines.IsModuleEnabled");
+                bool dr=pi.InstalledPlugins.Any(x=>x.IsLoaded && x.InternalName=="DailyRoutines");
+                if(!routes.HasFunction){if(dr)return false;}
+                else
+                {
+                    var aliases=routes.InvokeFunc("CustomizeCommandAlias");
+                    if(aliases==true){detail="请先关闭日随工具的自定义指令别名，再用小队频道 /p";return false;}
+                    if(aliases==null && dr)return false;
+                }
+                detail="";return true;
+            }
+            catch(Exception){return false;}
+        }
+        private const int MaxRows = 32768;
+        private static readonly System.Text.UTF8Encoding Utf8 = new(false, true);
+        private Roster bound;
+        private int cursor = -1;
+        private uint head, resetHead;
+        private bool armed, reading, disposed;
+        private readonly record struct Sent(string Text, int Previous, uint Head, long At);
+        private readonly List<Sent> outstanding = new(8);
+        private static bool Framework => DalamudServices.Framework is { IsInFrameworkUpdateThread:true, IsFrameworkUnloading:false };
+        private long lastSent;
+        private int epoch;
+        private readonly record struct Source(int Index, ulong Sender, short Channel, short World, int Slot);
+        private readonly List<Source> pending = new(16);
+        private readonly List<(ulong Sender,string Line)> accepted = new(8);
+
+        private bool Invalidate()
+        {
+            armed = false; bound = default; cursor = -1; head = resetHead = 0; outstanding.Clear();
+            unchecked { ++epoch; }
+            return false;
+        }
+        public void Dispose(){disposed=true;Invalidate();}
+
+        // No whitespace, command, payload, suffix, zero-width character or alternate channel.
+        private static bool Allowed(string? line)
+        {
+            if(line is not { Length: >=1 and <=10 })return false;
+            foreach(char c in line)if(c is < '\u4e00' or > '\u9fff')return false;
+            return line.Length==1 ? PartyWords.Candidate(line) : PartyReceipt.Candidate(line);
+        }
+
+        private bool SelfEcho(string line,int index,uint current,long now)
+        {
+            for(int i=outstanding.Count-1;i>=0;i--)
+            {
+                var sent=outstanding[i];
+                if(now<sent.At || now-sent.At>9000){outstanding.RemoveAt(i);continue;}
+                if(sent.Text!=line || index<=sent.Previous || index<sent.Head || current<=sent.Head)continue;
+                outstanding.RemoveAt(i);
+                return true;
+            }
+            return false;
+        }
+
+        private static bool IsParty(int channel) =>
+            channel == (int)Dalamud.Game.Text.XivChatType.Party ||
+            channel == (int)Dalamud.Game.Text.XivChatType.CrossParty;
+
+        private static bool Same(Roster left, Roster right) =>
+            left.HasLeader && right.HasLeader && left.Leader == right.Leader && left.SameParty(right);
+        private bool Current(Roster party) =>
+            !disposed && Framework && armed && Same(bound, party) && Same(party, Game.Party());
+
+        internal unsafe bool Reset()
+        {
+            Invalidate();
+            if (reading || disposed) return false;
+            try
+            {
+                if(!Framework)return false;
+                var party = Game.Party();
+                if (!party.HasLeader || !Route(out _)) return false;
+                var log = FFXIVClientStructs.FFXIV.Client.UI.Misc.RaptureLogModule.Instance();
+                if (log == null || log->LocalPlayerContentId != party.Self ||
+                    log->MsgSourceArrayLength is < 0 or > MaxRows || log->MsgSourceArrayLength>0 && log->MsgSourceArray == null) return false;
+                var source = log->MsgSourceArray;
+                int n = log->MsgSourceArrayLength;
+                uint start = log->GetCurrentLogIndex();
+                if(start>int.MaxValue)return false;
+                int max = -1;
+                for (int i = 0; i < n; ++i)
+                {
+                    ref var entry = ref source[i];
+                    if ((entry.ContentId != 0 || entry.ChatType != 0) && entry.LogMessageIndex > max) max = entry.LogMessageIndex;
+                }
+                if (source != log->MsgSourceArray || n != log->MsgSourceArrayLength ||
+                    log->LocalPlayerContentId != party.Self || log->GetCurrentLogIndex() != start ||
+                    !Same(party, Game.Party())) return false;
+                cursor = max; resetHead = head = start; bound = party; armed = true;
+                return true;
+            }
+            catch (Exception) { return Invalidate(); }
+        }
+
+        internal unsafe bool Read(Roster party, Action<ulong,string> receive)
+        {
+            if (reading || receive == null) return Invalidate();
+            reading = true;
+            try
+            {
+                if (!Current(party)) return Invalidate();
+                var log = FFXIVClientStructs.FFXIV.Client.UI.Misc.RaptureLogModule.Instance();
+                if (log == null || log->LocalPlayerContentId != party.Self) return Invalidate();
+                int n = log->MsgSourceArrayLength;
+                var source = log->MsgSourceArray;
+                if (n is < 0 or > MaxRows || n>0 && source == null) return Invalidate();
+                uint now = log->GetCurrentLogIndex();
+                if (now < head || now>int.MaxValue) return Invalidate();
+                if (now==resetHead) return true;
+                int max = -1;
+                for (int i = 0; i < n; ++i)
+                {
+                    ref var x = ref source[i];
+                    int index = x.LogMessageIndex;
+                    if (index < 0 || (x.ContentId == 0 && x.ChatType == 0)) continue;
+                    max = Math.Max(max,index);
+                    if (index <= cursor || index < resetHead ||
+                        !IsParty(x.ChatType) || x.ContentId == 0 || !party.Contains(x.ContentId)) continue;
+                    if (pending.Count >= 64 || index > now) return Invalidate();
+                    pending.Add(new(index, x.ContentId, x.ChatType, x.World, i));
+                }
+                if (max < cursor) return Invalidate();
+                pending.Sort(static (a,b) => a.Index.CompareTo(b.Index));
+                int previous = cursor;
+                foreach (var x in pending)
+                {
+                    if (x.Index <= previous) return Invalidate();
+                    previous = x.Index;
+                    // A second source for one row makes the sender ambiguous, even on a different channel.
+                    for (int i = 0; i < n; ++i)
+                        if (i != x.Slot && source[i].LogMessageIndex == x.Index &&
+                            (source[i].ContentId != 0 || source[i].ChatType != 0)) return Invalidate();
+                    if (!log->GetLogMessageDetail(x.Index, out _, out byte[] message, out ushort kind, out _, out _, out _) ||
+                        source != log->MsgSourceArray || n != log->MsgSourceArrayLength ||
+                        kind != x.Channel || !IsParty(kind)) return Invalidate();
+                    ref var check = ref source[x.Slot];
+                    if (check.LogMessageIndex != x.Index || check.ContentId != x.Sender ||
+                        check.ChatType != x.Channel || check.World != x.World) return Invalidate();
+                    if (message.Length is <3 or >30 || message.Length%3!=0) continue;
+                    string line;
+                    try { line = Utf8.GetString(message); }
+                    catch (System.Text.DecoderFallbackException) { continue; }
+                    if (!Allowed(line))continue;
+                    if (x.Sender==party.Self && !SelfEcho(line,x.Index,now,Environment.TickCount64))continue;
+                    accepted.Add((x.Sender,line));
+                }
+                if (source != log->MsgSourceArray || n != log->MsgSourceArrayLength ||
+                    log->LocalPlayerContentId != party.Self || log->GetCurrentLogIndex() != now ||
+                    !Current(party)) return Invalidate();
+                head = now; cursor = max;
+                int stamp = epoch;
+                foreach (var x in accepted)
+                {
+                    if (stamp != epoch || !Current(party)) return Invalidate();
+                    receive(x.Sender, x.Line);
+                }
+                return armed && stamp == epoch;
+            }
+            catch (Exception) { return Invalidate(); }
+            finally { pending.Clear(); accepted.Clear(); reading = false; }
+        }
+
+        internal bool CanSubmit(Roster party)
+        {
+            try
+            {
+                if(!Current(party))return Invalidate();
+                return lastSent==0 || Environment.TickCount64-lastSent>=1500;
+            }
+            catch(Exception){return Invalidate();}
+        }
+
+        internal unsafe bool Send(Roster party,string line)
+        {
+            try
+            {
+                if(!Allowed(line) || !CanSubmit(party))return false;
+                if(!Route(out _) || !Current(party))return Invalidate();
+                var log=FFXIVClientStructs.FFXIV.Client.UI.Misc.RaptureLogModule.Instance();
+                if(log==null || log->LocalPlayerContentId!=party.Self)return Invalidate();
+                uint before=log->GetCurrentLogIndex();
+                var source=log->MsgSourceArray;
+                int n=log->MsgSourceArrayLength;
+                if(before<head || before>int.MaxValue || n is <0 or >MaxRows || n>0 && source==null)
+                    return Invalidate();
+                // Older messages may not yet have been consumed by Read. Do not advance
+                // the shared cursor or allow an unsampled pre-existing self message as echo.
+                int previous=cursor;
+                for(int i=0;i<n;i++)
+                    if(source[i].ContentId!=0 || source[i].ChatType!=0)
+                        previous=Math.Max(previous,source[i].LogMessageIndex);
+                if(source!=log->MsgSourceArray || n!=log->MsgSourceArrayLength ||
+                    log->LocalPlayerContentId!=party.Self || before!=log->GetCurrentLogIndex() ||
+                    !Current(party))return Invalidate();
+                long now=Environment.TickCount64;
+                for(int i=outstanding.Count-1;i>=0;i--)
+                    if(now-outstanding[i].At>9000 || outstanding[i].Text==line)outstanding.RemoveAt(i);
+                if(outstanding.Count>=8)return Invalidate();
+                int stamp=epoch;
+                lastSent=now;
+                OmenTools.OmenService.ChatManager.Instance().SendMessage("/p " + line, false);
+                if(stamp!=epoch || !Current(party))return Invalidate();
+                outstanding.Add(new(line,previous,before,now));
+                return true; // submitted only. SelfEcho is required before acknowledgement.
+            }
+            catch(Exception){return Invalidate();}
+        }
+    }
+#endif
+
+#if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
+    // A player chooses a current party and explicitly starts one session. The host
+    // command list has no chat mode. We never infer progress by polling a local MMF.
+    private sealed partial class Session
+    {
+        private PartyPost? posts;
+        private PartyWords? words;
+        private readonly Dictionary<ulong,PartyReceipt> reports=new();
+        private PartyReceipt? proof,sentProof;
+        private long proofAt,nextRead,allowOpen,waitPartySince;
+        private string receiptError="";
+        private static bool SameChannelRoster(Roster a,Roster b)=>
+            a.HasLeader && b.HasLeader && a.Self==b.Self && a.Leader==b.Leader && a.SameParty(b);
+        internal bool ChannelActive=>words!=null;
+        private bool StartChannel(Roster party)
+        {
+            if(!PartyPost.Route(out string issue)){Halt(issue);return false;}
+            posts??=new PartyPost();
+            if(!SameChannelRoster(party,Game.Party()) || !posts.Reset() || !SameChannelRoster(party,Game.Party()))
+            {Halt("请核对小队频道和队伍后重新开始");return false;}
+            words=new PartyWords(party,mode,Now);
+            if(completed>0)words.RepeatAt=35_000;
+            proof=sentProof=null;proofAt=nextRead=allowOpen=waitPartySince=0;
+            reports.Clear();receiptError="";
+            return true;
+        }
+        private void StopChannel()
+        {
+            if(posts==null && words==null)return;
+            posts?.Dispose();posts=null;words=null;
+            reports.Clear();proof=sentProof=null;receiptError="";Board="";
+        }
+        private string PartyProgress(PartyWords w)
+        {
+            string Label(ulong id)
+            {
+                if(w.Reported(id))return "已核对";
+                if(w.Present(id))return "可开箱";
+                if(id==actor)return RoleName(Selected)+" · "+StageLabel(step);
+                if(w.Ready.TryGetValue(id,out var reply))
+                    return reply switch{"接"=>"接刀","准"=>"输出","守"=>"接刀协助",_=>"输出协助"};
+                return id==bound.Leader && w.Requested?"已召集":"等候确认";
+            }
+            return string.Join("\n", w.Ids.Select(id=>(Names.GetValueOrDefault(id)??"队员")+
+                (id==bound.Leader?" ★":"")+"  ·  "+Label(id)));
+        }
+        private void ReceiveLine(PartyWords w,ulong sender,string line,long now)
+        {
+            if(!ReferenceEquals(words,w) || !bound.Contains(sender) || cancelled || !armed)return;
+            if(line=="收")return; // standalone chat never proves item delivery
+            if(PartyWords.Candidate(line)){w.Receive(sender,line,now);return;}
+            if(step is not (Stage.Loot or Stage.Exit) || !confirmedEnd || !w.Open ||
+               !PartyReceipt.TryParse(line,out var receipt))return;
+            if(sender==actor && receipt!=sentProof)return;
+            if(reports.TryGetValue(sender,out var prior) && prior!=receipt)
+            {receiptError="同一队员的分配回执有变化，请核对装备箱";return;}
+            w.Receive(sender,"收",now);
+            if(w.Reported(sender))reports[sender]=receipt;
+        }
+
+        private bool Post(PartyWords w,string key,long now,string? text=null)
+        {
+            if(!armed || cancelled || posts==null || !ReferenceEquals(words,w) || !w.CanSend(key,now))return false;
+            var p=Game.Party();
+            if(!w.Matches(p) || !posts.CanSubmit(p) || !w.Reserve(key,now))return false;
+            if(posts.Send(p,text??key))return true;
+            Halt("小队频道 /p 发送失败，请核对频道设置");
+            return false;
+        }
+
+        private bool PollChannel(long now)
+        {
+            if(words is not { } w || posts==null)return false;
+            if(step==Stage.Outside || step==Stage.Exit && duty?.Leaving==true)return true;
+            if(now<nextRead)return waitPartySince==0 || step is Stage.Enter or Stage.Center or Stage.Fight;
+            nextRead=now+150;
+            var p=Game.Party();
+            bool fighting=step is Stage.Enter or Stage.Center or Stage.Fight;
+            if(!p.HasLeader || p.Zone==0)
+            {
+                // Loading screens can briefly have no party. No send or automatic
+                // queue, pass or leave is allowed while ownership is uncertain.
+                if(waitPartySince==0)waitPartySince=now;
+                if(fighting)return true;
+                if(now-waitPartySince>15_000)Halt("未读到当前小队，请重新开始");
+                return false;
+            }
+            waitPartySince=0;
+            if(!w.Matches(p))
+            {
+                if(fighting){receiptError="队伍已变更，请手动核对分配";return true;}
+                Halt("队员或队长有变化，请重新开始");return false;
+            }
+            if(receiptError.Length==0)
+            {
+                w.ObserveDuty(p.Zone==Territory,Game.Combat,now);
+                if(!posts.Read(p,(id,line)=>ReceiveLine(w,id,line,now)))receiptError="小队记录中断，请核对队伍";
+            }
+            if(receiptError.Length!=0 || w.Failed)
+            {
+                if(fighting)return true;
+                Halt(receiptError.Length==0?w.Error:receiptError);return false;
+            }
+            if(w.Last)me.Flags|=Signal.LastRun;
+            if(me.Has(Signal.LastRun) && !w.Last && CanLast)
+            {
+                Post(w,"停",now);
+                if(!armed)return false;
+            }
+            return true;
+        }
+
+        private void ReadyChannel(PartyWords w,Team t,long now)
+        {
+            var p=Game.Party();
+            if(!w.Matches(p) || p.Zone is 0 or Territory || p.Zone!=bound.Zone ||
+                InventoryPort.Job==0 || InventoryPort.Job!=View?.Job ||
+                Selected is not (Role.Catch or Role.Damage) || !me.Has(Signal.CombatReady) ||
+                mode==Mode.Farm && !Helping && !me.Has(Signal.InventoryKnown))
+            {Halt("职业、分工、队伍或库存发生变化，请重新开始");return;}
+            if(!InventoryPort.Ready(actor)){Message="等待本人就绪";return;}
+            if(me.Has(Signal.LowSpace))
+            {Halt("背包空间不足，未发送准备消息");return;}
+            bool wants=!Helping && me.Has(Signal.WantsRun) && !me.Has(RedemptionVote.Funded) &&
+                !me.Has(RedemptionVote.Offer);
+            w.SetReady(Selected,wants);
+            var result=w.Resolve(now);
+            if(result==PartyWords.Plan.Halt){Halt(w.Error);return;}
+            if(result==PartyWords.Plan.End)
+            {
+#if !BOZJA_CHECKS && !BOZJA_HOST_TEST
+                if(me.Has(RedemptionVote.Offer) && redeemThisRun && !Helping)
+                {
+                    if(RedemptionVote.NeedsCheck(me) || w.Ids.Any(id=>id!=bound.Leader &&
+                        (!w.Ready.TryGetValue(id,out var vote) || vote is not ("助" or "守"))))
+                    {Finish("队伍目标未确认，本次不兑换");return;}
+                    if(!CheckDeparture(out var issue)){Halt(voucherNote=issue+"，未出发");return;}
+                    DepartAfterReview(now);
+                    return;
+                }
+#endif
+                Finish(Helping?"队伍无需再刷，结束打工":me.Has(RedemptionVote.Funded)?
+                    "雕像已够，本次未选择兑换":"全队已无可刷的缺件");
+                return;
+            }
+            if(result==PartyWords.Plan.Queue)
+            {
+                if(w.Last || cancelled || !SameChannelRoster(p,Game.Party()))
+                {Halt("本轮已取消，未报名");return;}
+                if(me.Round<=0)me.Round=Random.Shared.NextInt64(1,long.MaxValue);
+                PrepareDuty(t);me.Flags|=Signal.RotationOn;
+                Go(Stage.Queue,p.IsLeader?"全队就绪，准备报名":"已就绪，等待队长报名",110_000);
+                Publish(now);return;
+            }
+            if(p.IsLeader)
+            {
+                var verdict=w.Outcome(now);
+                if(w.Failed){Halt(w.Error);return;}
+                Message=$"小队频道 /p  ·  就绪 {w.Ready.Count}/{w.Ids.Length}";
+                Post(w,verdict.Length==0?w.Ask:verdict,now);
+            }
+            else
+            {
+                Message=w.Requested?"等待队长确认":"等待队长在小队频道召集";
+                Post(w,w.Expected,now);
+            }
+        }
+
+        private bool CanCollect(PartyWords w,long now)
+        {
+            if(mode==Mode.Farm && completed>=limit && !w.CapEcho && !w.Last)
+            {
+                Message="本轮达到上限，通知队友";
+                Post(w,"限",now);return false;
+            }
+            if(w.Open || !bound.IsLeader && w.Present(actor))return true;
+            Message=$"等待全员核对开箱前背包 {w.Opening}/{w.Ids.Length}";
+            if(now>=allowOpen && !Game.Combat)Post(w,"开",now);
+            return false;
+        }
+
+        private void ReportChannel(PartyWords w,DutyPort port,long now)
+        {
+            if(!boxes.TryPartyReceipt(me,out var mine))
+            {Halt("装备箱或背包记录不一致，请手动核对");return;}
+            if(sentProof is {} prior && prior!=mine)
+            {Halt("装备箱数量有变化，请手动核对后退出");return;}
+            if(proof!=mine)
+            {
+                proof=mine;proofAt=now;lastReady=0;
+                Message="确认装备箱入包";return;
+            }
+            // A roll that has no positive bag delta can still be in transit.
+            if(now-proofAt<((mine.Dropped & ~(mine.Gained | mine.Passed))==0 ? 1500 : 3500))return;
+            w.Verified(now);
+            if(!w.Reported(actor))
+            {
+                if(Post(w,"收",now,mine.Text))sentProof=mine;
+                if(!armed)return;
+            }
+            if(!w.Collected || reports.Count!=bound.Count || !reports.ContainsKey(actor))
+            {Message=$"核对全队分配 {reports.Count}/{bound.Count}";return;}
+            if(!PartyReceipt.Agreed(bound,mine,reports,out var skipped,out var why))
+            {Halt(why+"，请手动核对");return;}
+            if(!port.VerifyNoDemand(skipped)){Halt(port.Reason);return;}
+            Message=why;
+            if(me.Has(Signal.LastRun) && !w.Last){lastReady=0;return;}
+            if(!w.CanLeave)
+            {
+                Message="分配已核对，等待队长确认退出";
+                if(bound.IsLeader)Post(w,"退",now);
+                return;
+            }
+            if(lastReady==0)lastReady=now;
+            if(now-lastReady<1000)return;
+            me.Flags|=Signal.ReadyToExit;
+            Go(Stage.Exit,"全队已核对分配，正在退出",60_000);Publish(now);
+        }
+        private bool CheckChannelExit(PartyWords w,DutyPort port,long now)
+        {
+            if(!w.Collected || !w.CanLeave || !w.Matches(Game.Party()) || !confirmedEnd || !me.Has(Signal.ReadyToExit) ||
+                !boxes.TryPartyReceipt(me,out var mine) || mine!=sentProof ||
+                reports.Count!=bound.Count || !PartyReceipt.Agreed(bound,mine,reports,out var skip,out _) ||
+                !port.VerifyNoDemand(skip))
+            {Halt("队伍或装备箱回执有变化，未退本");return false;}
+            if(me.Has(Signal.LastRun) && !w.Last)
+            {Post(w,"停",now);return false;}
+            return true;
+        }
+    }
+#endif
+
+    private const string Revision = "1.1.0.49";
     private sealed partial class Session(Settings config)
     {
         private readonly long generation = Random.Shared.NextInt64(1,long.MaxValue);
@@ -10411,7 +11287,7 @@ public sealed class BozjaDuo : OmniModuleBase
         private Stage step;
         private Team? team;
         private Signal me;
-        private sealed record Request(string Command, ulong Character, long Queued);
+        private sealed record Request(string Command, ulong Character, long Queued) { internal Roster ForParty {get;init;} }
         private Request? pending;
         private volatile bool cancelled;
         internal readonly Round Round = new(new Game());
@@ -10496,15 +11372,16 @@ public sealed class BozjaDuo : OmniModuleBase
             var cmd=StandardFarm(submitted);
             if(cmd=="stop"){ Interrupt("停止指令"); return true; }
             if(cmd is not ("debug on" or "debug off" or "status" or "worker on" or "worker off" or "last" or "scan" or "catch" or "damage" or "clear" or "once" or "farm" or "open" or
-                "job 19" or "job 21" or "job 22" or "job 25" or "job 31" or "job 32" or "leave reset" or "ai" or "resume" or "settle" or "dismount" or "diag" or "farm redeem" or "stock"))return false;
+                "job 19" or "job 21" or "job 22" or "job 25" or "job 31" or "job 32" or "leave reset" or "ai" or "resume" or "settle" or "dismount" or "diag" or "farm redeem" or "stock" or "party once" or "party farm" or "party farm redeem"))return false;
             var owner=Volatile.Read(ref actor);
             if(owner==0 || cancelled)return false;
-            return Interlocked.CompareExchange(ref pending,new Request(submitted,owner,Now),null)==null;
+            return Interlocked.CompareExchange(ref pending,new Request(submitted,owner,Now){ForParty=submitted.StartsWith("party ",StringComparison.Ordinal)?Party:default},null)==null;
         }
         private static string StandardFarm(string cmd)=>cmd switch
         {
             "redeem"=>"farm redeem",
             "stock"=>"scan",
+            "party once"=>"once", "party farm"=>"farm", "party farm redeem"=>"farm redeem",
             _=>cmd
         };
         internal bool Interrupt()=>Interrupt("");
@@ -10664,6 +11541,13 @@ public sealed class BozjaDuo : OmniModuleBase
             me.Job=InventoryPort.Job; me.Zone=DalamudServices.ClientState.TerritoryType;
             me.Assigned=team.Party.IsLeader && config.For(team.Party)!=Role.None?config.Catcher:0;
             if(Helping)me.Flags|=Signal.Helper;else me.Flags&=~Signal.Helper;
+#if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
+            if(words!=null)
+            {
+                Board=PartyProgress(words);
+                return;
+            }
+#endif
             if(CanLast && me.Round>0 && team.Rows.Any(p=>p.Current(now) && p.Round==me.Round &&
                 p.Sequence==me.Sequence && p.Leader==me.Leader && p.Mode==mode && p.Has(Signal.LastRun)))
                 me.Flags|=Signal.LastRun;
@@ -10773,6 +11657,12 @@ public sealed class BozjaDuo : OmniModuleBase
 #if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_PREFLIGHT
             StockNotice=null;
             checkingStock=submitted=="stock";
+#endif
+#if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
+            if(submitted.StartsWith("party ",StringComparison.Ordinal))
+            {
+                if(!armed || !StartChannel(Party))return;
+            }
 #endif
 #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
             timing=new();Eta="";
@@ -11071,6 +11961,9 @@ public sealed class BozjaDuo : OmniModuleBase
 #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
             ReleaseRepair();
 #endif
+#if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
+            StopChannel();
+#endif
             armed=false;mode=Mode.Off;
             Go(Stage.Finish,why);
         }
@@ -11084,6 +11977,9 @@ public sealed class BozjaDuo : OmniModuleBase
 #endif
 #if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_PREFLIGHT
             StockNotice=null;checkingStock=false;
+#endif
+#if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
+            StopChannel();
 #endif
             groundAt=0;cancelled=false;armed=false;mode=Mode.Off;scan.Cancel();use.Cancel();
             Round.Cancel();
@@ -11124,6 +12020,9 @@ public sealed class BozjaDuo : OmniModuleBase
             }
             finally
             {
+#if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
+                StopChannel();
+#endif
                 team?.Dispose();team=null;
             }
         }
@@ -11178,8 +12077,16 @@ public sealed class BozjaDuo : OmniModuleBase
                 { Halt("队伍成员发生变化");return; }
                 Publish(now);
             }
+#if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
+            if(words!=null && armed && !PollChannel(now))return;
+#endif
             if(Interlocked.Exchange(ref pending,null) is { } request)
             {
+#if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
+                if(request.Command.StartsWith("party ",StringComparison.Ordinal) &&
+                    (!SameChannelRoster(request.ForParty,Game.Party()) || cancelled))
+                {Message="队伍已变化，请重新开始";return;}
+#endif
                 if(request.Character==actor && now-request.Queued is >=0 and <=3000)
                     Dispatch(request.Command);
                 else Log("角色已改变或命令已超时，请重新确认",true);
@@ -11421,8 +12328,27 @@ public sealed class BozjaDuo : OmniModuleBase
             return true;
         }
 
+        private bool UsingChannel =>
+#if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
+            words!=null;
+#else
+            false;
+#endif
+        private void PrepareDuty(Team t)
+        {
+            jobAtStart=InventoryPort.Job;
+            duty=new DutyPort(actor,bound.Leader,t.Ids);
+        }
+
         private void Ready(long now)
         {
+#if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
+            if(words is { } w)
+            {
+                if(team==null){Halt("小队已解散");return;}
+                ReadyChannel(w,team,now);return;
+            }
+#endif
             // Complete is a snapshot taken by Publish, not a lease. It may expire between ticks.
             if(team is not {Complete:true} t || t.Rows.Any(x=>!x.Current(now) || now-x.Stamp>1200))
             {readyAt=0;Message="等全员刷新报名状态";return;}
@@ -11554,8 +12480,7 @@ public sealed class BozjaDuo : OmniModuleBase
                 }
                 noPeerSince=0; // Queue measures any later loss of consensus independently.
                 epochs=t.Rows.Select(x=>x.Generation).ToArray();
-                jobAtStart=InventoryPort.Job;
-                duty=new DutyPort(actor,bound.Leader,t.Ids);
+                PrepareDuty(t);
                 me.Flags|=Signal.RotationOn; // preflight acknowledged by this client
                 Publish(now);
                 return;
@@ -11638,6 +12563,9 @@ public sealed class BozjaDuo : OmniModuleBase
 #endif
             duty.Completed();confirmedEnd=true;completed++;
             me.ObserveIdols(null,false); // the victory reward must be read from this character
+#if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
+            words?.Victory(Now);
+#endif
             boxes=new();lastReady=0;
             Go(Stage.Won,"确认通关，等待分配",300_000);
         }
@@ -11687,7 +12615,7 @@ public sealed class BozjaDuo : OmniModuleBase
 #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
             if(step is (Stage.Won or Stage.Loot) && !TryStandAfterWin(now))return;
 #endif
-            if(step is Stage.Queue or Stage.Won or Stage.Loot)
+            if(!UsingChannel && step is (Stage.Queue or Stage.Won or Stage.Loot))
             {
                 if(!Consensus(now))
                 {
@@ -11704,9 +12632,17 @@ public sealed class BozjaDuo : OmniModuleBase
             {
                 if(now<nextPoll)return;
                 nextPoll=now+180;
-                if(bound.IsLeader && !queued && t.Rows.Any(x=>x.Step!=Stage.Queue || now-x.Stamp>1200))
+#if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
+                if(words is { } check && !check.CheckIn)
+                {
+                    Message="等待队员确认参加";
+                    if(!bound.IsLeader)Post(check,"应",now);
+                    return;
+                }
+#endif
+                if(!UsingChannel && bound.IsLeader && !queued && t.Rows.Any(x=>x.Step!=Stage.Queue || now-x.Stamp>1200))
                 { Message="等待所有队员进入确认阶段";return; }
-                if(!bound.IsLeader && !t.Leader.Has(Signal.QueueSent))
+                if(!UsingChannel && !bound.IsLeader && !t.Leader.Has(Signal.QueueSent))
                 { Message="等待队长本轮报名回执";return; }
                 var op=bound.IsLeader && !queued?duty.Queue():duty.Accept();
                 if(bound.IsLeader && !queued && op is DutyStep.Sent or DutyStep.Observed)
@@ -11811,10 +12747,10 @@ public sealed class BozjaDuo : OmniModuleBase
         private void Collect(long now, Team group, DutyPort port)
         {
             boxes.Withdraw(ref me);
-            if(!confirmedEnd || !Consensus(now)){lastReady=0;return;}
+            if(!confirmedEnd || !UsingChannel && !Consensus(now)){lastReady=0;return;}
             if(step==Stage.Won)
             {
-                if(group.Rows.Any(x=>x.Step is not (Stage.Won or Stage.Loot)))return;
+                if(!UsingChannel && group.Rows.Any(x=>x.Step is not (Stage.Won or Stage.Loot)))return;
                 var startBags=new InventoryView(actor);
                 try { InventoryPort.Read(startBags,countsOnly:true); }
                 catch(InvalidOperationException){Message="等待确认开箱前背包";return;}
@@ -11824,11 +12760,17 @@ public sealed class BozjaDuo : OmniModuleBase
                 if(ReferenceEquals(View,before))before.Seal(me.Round,me.Sequence);
                 beforeDuty=startBags;
                 port.WatchDrops();
+#if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
+                if(words!=null)allowOpen=now+500;
+#endif
                 Go(Stage.Loot,"正在确认通关宝箱",300_000);
                 Publish(now);
                 return;
             }
-            if(group.Rows.Any(x=>x.Step==Stage.Won)){lastReady=0;Message="等待全员确认开箱前背包";return;}
+#if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
+            if(words is { } ready && !CanCollect(ready,now))return;
+#endif
+            if(!UsingChannel && group.Rows.Any(x=>x.Step==Stage.Won)){lastReady=0;Message="等待全员确认开箱前背包";return;}
             var chest=port.OpenChest();
             if(chest==DutyStep.Blocked){Halt(port.Reason);return;}
             var list=port.ReadLoot();
@@ -11836,6 +12778,10 @@ public sealed class BozjaDuo : OmniModuleBase
             if(!boxes.Observe(list,ref me)){Halt(boxes.Reason);return;}
             Message=port.Reason;
             if(port.SawCoffer)me.Flags|=Signal.CofferSeen;
+#if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
+            if(words is {Open:false} run && !bound.IsLeader && port.SawCoffer &&
+                list.Any(d=>d.Valid && d.IsCoffer && !d.Awarded))run.ObserveChest(now);
+#endif
             var outstanding=list.Where(x=>!x.Awarded).OrderBy(x=>x.ChestId).ThenBy(x=>x.Index).ToArray();
             if(chest==DutyStep.Observed && port.SawCoffer && outstanding.Length==0)
             {
@@ -11848,6 +12794,9 @@ public sealed class BozjaDuo : OmniModuleBase
                 boxes.RecallPass(port.ObservedVote);
                 if(!boxes.Prove(baseline.Bag,bags.Bag,ref me))
                 {lastReady=0;Message=boxes.Reason;return;}
+#if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
+                if(words is {} settle){ReportChannel(settle,port,now);return;}
+#endif
                 int skip=BoxLedger.NoDemand(group.Rows);
                 if(!boxes.Agreed(group.Rows,now,skip,out string summary))
                 {
@@ -11874,11 +12823,11 @@ public sealed class BozjaDuo : OmniModuleBase
             }
             lastReady=0;
 #if !BOZJA_CHECKS || BOZJA_BALANCE
-            if(boxes.WaitForBallot(group.Rows,ref me,now))
+            if(!UsingChannel && boxes.WaitForBallot(group.Rows,ref me,now))
             { Message="核对全队箱子与个人雕像缺口";return; }
             // Handle our own recommendations first, so waiting on a peer's roll
             // can never prevent that peer from seeing our positive receipt.
-            if(outstanding.Any(boxes.Recommended))
+            if(!UsingChannel && outstanding.Any(boxes.Recommended))
                 outstanding=outstanding.OrderByDescending(boxes.Recommended).ToArray();
 #endif
             foreach(var x in outstanding)
@@ -11899,7 +12848,7 @@ public sealed class BozjaDuo : OmniModuleBase
                     catch(InvalidOperationException){ Message="等待背包结算";return; }
                     if(live.Bag.GetValueOrDefault(x.ItemId)>0)wanted=false;
 #if !BOZJA_CHECKS || BOZJA_BALANCE
-                    if(wanted)
+                    if(wanted && !UsingChannel)
                     {
                         var policy=boxes.Defer(x,group.Rows,now);
                         if(policy==BoxLedger.Ballot.Wait)
@@ -11936,10 +12885,19 @@ public sealed class BozjaDuo : OmniModuleBase
         {
             if(!port.Leaving)
             {
-                int skip=BoxLedger.NoDemand(group.Rows);
-                if(!Consensus(now) || !group.Rows.All(p=>p.Has(Signal.ReadyToExit)) ||
-                    !boxes.Agreed(group.Rows,now,skip,out _))
-                {Message="等待全员重新确认后退出";return;}
+#if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
+                if(words is {} exit)
+                {
+                    if(!CheckChannelExit(exit,port,now))return;
+                }
+                else
+#endif
+                {
+                    int skip=BoxLedger.NoDemand(group.Rows);
+                    if(!Consensus(now) || !group.Rows.All(p=>p.Has(Signal.ReadyToExit)) ||
+                        !boxes.Agreed(group.Rows,now,skip,out _))
+                    {Message="等待全员重新确认后退出";return;}
+                }
                 if(beforeDuty is not { } baseline || baseline.Character!=actor)
                 {Halt("退出前缺少本人背包快照");return;}
                 var live=new InventoryView(actor);
@@ -11977,6 +12935,8 @@ public sealed class BozjaDuo : OmniModuleBase
                 if(!early)Halt("出本后队伍已变化");
                 return;
             }
+            if(!UsingChannel)
+            {
             if(!group.Complete || epochs.Length!=group.Rows.Length)return;
             for(int i=0;i<group.Rows.Length;i++)
             {
@@ -11997,15 +12957,24 @@ public sealed class BozjaDuo : OmniModuleBase
                 if(lastReady==0){lastReady=now;return;}
                 if(group.Rows.Any(peer=>peer.Stamp<=lastReady))return;
             }
+            }
             try { InventoryPort.Read(new InventoryView(actor),countsOnly:true); }
             catch(InvalidOperationException){Message="等待背包和兵装库载入";return;}
             afterRun=true;
-            bool last=me.Has(Signal.LastRun) || group.Rows.Any(x=>x.Has(Signal.LastRun) &&
+            bool last=me.Has(Signal.LastRun) || !UsingChannel && group.Rows.Any(x=>x.Has(Signal.LastRun) &&
                 (x.Sequence==me.Sequence && x.Round==me.Round || x.Sequence==me.Sequence+1 && x.LastSettled==me.Round));
             me=new Signal{Sequence=me.Sequence+1,LastSettled=me.Round,Held=me.Held,Flags=(last?Signal.LastRun:0) | (me.Flags&Signal.Helper),
                 Round=p.IsLeader?Random.Shared.NextInt64(1,long.MaxValue):0};
             settledEpochs=epochs;epochs=[];duty=null;queued=false;confirmedEnd=false;lastReady=noPeerSince=pulls=0;
             Round.Leave();
+#if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
+            if(UsingChannel)
+            {
+                if(words?.AtCap==true)limit=Math.Min(limit,completed);
+                if(last || mode==Mode.Once || completed>=limit)StopChannel();
+                else if(!StartChannel(p))return;
+            }
+#endif
             BeginScan(afterSettlement:true);
         }
     }
@@ -14774,6 +15743,13 @@ public sealed class BozjaDuo : OmniModuleBase
             if(result!=RedemptionVote.Result.End)return true;
             if(me.Has(Signal.Helper) || !me.Has(RedemptionVote.Offer))
             {Finish(me.Has(Signal.Helper)?"队友准备兑换，结束打工":"本人目标已核实，无需兑换");Publish(now);return true;}
+            return DepartAfterReview(now);
+        }
+
+        // The caller has already verified this person's explicit selection, local
+        // inventory, price and the current party. Never execute a chat payload.
+        private bool DepartAfterReview(long now)
+        {
             var bill=voucher;
             var check=redemptionGrant;
             if(approvedFare is not uint limit || bill==null || !bill.PreviewReady || bill.ExpectedCount!=voucherCount ||
