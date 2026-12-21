@@ -9762,8 +9762,8 @@ public sealed class BozjaDuo : OmniModuleBase
     public override ModuleLocalization Localization { get; } = ModuleLocalization.Create(
         new Dictionary<string,string>
         {
-            ["Title"]="双人博兹雅堡垒追忆战",
-            ["Description"]="同机 2–8 人，按缺件投点、开箱。",
+            ["Title"]="理想中的系列 自动博兹雅堡垒追忆战",
+            ["Description"]="装备可以进收藏柜 80级染色校服 自动完成老屁股歼殛战",
             ["Read"]="查看本机角色、队长和准备状态", ["Scan"]="检查拥有情况", ["Stop"]="立即停止并归还", ["Last"]="打完这次就结束", ["Worker"]="打工模式（本角色放弃本副本全部装备箱）",
             ["Roles"]="接刀位", ["Damage"]="输出位", ["Leader"]="队长", ["Member"]="队员", ["None"]="未指定",
             ["Solo"]="请选择一人接刀。队长由游戏队伍决定。每人选好分工后启动。",
@@ -10385,7 +10385,7 @@ public sealed class BozjaDuo : OmniModuleBase
 #endif
 #endif
 
-    private const string Revision = "1.1.0.47";
+    private const string Revision = "1.1.0.48";
     private sealed partial class Session(Settings config)
     {
         private readonly long generation = Random.Shared.NextInt64(1,long.MaxValue);

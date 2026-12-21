@@ -5,15 +5,15 @@
       "InternalName": "BozjaDuo",
       "Author": "fire",
       "RepositoryURL": "https://github.com/DCritHitFireIV/OmniModules",
-      "Version": "1.1.0.47",
+      "Version": "1.1.0.48",
       "ApiVersion": 1,
       "MinimumOmniVersion": "1.2.2.6",
       "File": "Modules/BozjaDuo.cs",
-      "Sha256": "8361B28D9B49D6D7052C23A000FCBA74FDE76CF9AF3279CCA19CA15EDF53E4BB",
+      "Sha256": "CB1BB9237E910444066721B0C286D4EDF1436350B2CB887E8BFD90C0C64CDBAE",
       "Localization": {
         "Source": {
-          "Title": "双人博兹雅堡垒追忆战",
-          "Description": "同机 2–8 人，按缺件投点、开箱。"
+          "Title": "理想中的系列 自动博兹雅堡垒追忆战",
+          "Description": "装备可以进收藏柜 80级染色校服 自动完成老屁股歼殛战"
         }
       }
     }
