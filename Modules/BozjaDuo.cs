@@ -69,6 +69,13 @@ public sealed class BozjaDuo : OmniModuleBase
     internal static bool IdleForInventory(bool normal, bool flagged, bool allowedOnly, bool verifiedCrossParty) =>
         normal && allowedOnly && (!flagged || verifiedCrossParty);
     internal static readonly Vector3 Center = new(35, -24, -683);
+    // Knockback can leave a live actor just beyond the 20y wall. This is a
+    // source-only exception. It must never expand the set of valid waypoints.
+    internal static bool JustBeyondFence(Vector2 here)
+    {
+        float edge=MathF.Max(MathF.Abs(here.X-Center.X),MathF.Abs(here.Y-Center.Z));
+        return edge is >20f and <=21f;
+    }
     internal enum Role { None, Damage, Catch }
     internal enum Phase
     {
@@ -178,10 +185,11 @@ public sealed class BozjaDuo : OmniModuleBase
         private Admission admission;
         private Role role;
         private Roster admitted;
-        private long nextContactScan, retryAt;
+        private long nextContactScan, retryAt, approachRetryAt;
         private Vector3? approach, clicked;
-        private Vector3 clickedFrom;
-        private bool retrySpent;
+        private Vector3 clickedFrom, approachRetryFrom;
+        private bool retrySpent, approachRetried;
+        private Phase? fallen;
         private long deadline;
         private volatile bool cancelRequested;
         private Vector3? owned;
@@ -210,6 +218,14 @@ public sealed class BozjaDuo : OmniModuleBase
             return Release(true);
         }
 
+        private bool CanSteerFrom(Vector3 here,Vector2 dest)
+        {
+            var source=new Vector2(here.X,here.Z);
+            return game.InsideArena(source,0) ||
+                JustBeyondFence(source) && MathF.Abs(here.Y-Center.Y)<=2f &&
+                dest==new Vector2(Center.X,Center.Z);
+        }
+
         // Only this claim may be changed here. Contact and opening routes use the same
         // provider and must survive a null goal or an interrupted planner callback.
         internal bool Steer(long now, Vector3 here, Vector2? goal)
@@ -228,7 +244,7 @@ public sealed class BozjaDuo : OmniModuleBase
                     (phase != Phase.Waiting || now < deadline) &&
                     float.IsFinite(here.X) && float.IsFinite(here.Y) && float.IsFinite(here.Z) &&
                     float.IsFinite(dest.X) && float.IsFinite(dest.Y) &&
-                    game.InsideArena(new(here.X, here.Z), 0) && game.InsideArena(dest,3f) && CanContinue(phase))
+                    CanSteerFrom(here,dest) && game.InsideArena(dest,3f) && CanContinue(phase))
                 {
                     if (Vector2.DistanceSquared(new(here.X, here.Z), dest) <= ArrivalSquared)
                         ok = DropDodge();
@@ -299,9 +315,11 @@ public sealed class BozjaDuo : OmniModuleBase
             // Another player's pull does not cancel this player's trip to center.
             if (!steeringBusy) prefix = null;
             letPathFinish = 0;
+            fallen=null;
+            approachRetryAt=0;
             approach=clicked=null;
             contactPending=steeringCancelled=false;
-            retrySpent=false;
+            retrySpent=approachRetried=false;
             routeRead = "none";
             State = initial.Zone == Territory && initial.Count is >= 0 and <= 8 &&
                 role is Role.Damage or Role.Catch ? Phase.Opening : Phase.Stopped;
@@ -330,9 +348,43 @@ public sealed class BozjaDuo : OmniModuleBase
 
         internal void Cancel()
         {
+            fallen=null;
             cancelRequested = false;
             steeringCancelled = true;
             if (Active) Finish(State == Phase.Confirming ? Phase.Unconfirmed : Phase.Stopped);
+        }
+
+        // A failed release at death forfeits the old claim permanently. A live
+        // same-attempt raise may wait for verified idle, never replay Stop.
+        internal bool ResolveRouteAfterDeath(bool clash)
+        {
+            if(State!=Phase.RouteLost || fallen==null)return true;
+            if(role==Role.Catch && clash)fallen=Phase.Confirmed;
+            try
+            {
+                if(!game.CanWalk || game.CurrentPath is not { Count:0 } || game.PendingRoute)return false;
+            }
+            catch { return false; }
+            // Provider reads may synchronously cancel, wipe or end the session.
+            if(State!=Phase.RouteLost || fallen==null || admission!=Admission.Closed ||
+               cancelRequested || owned!=null || steeringBusy)return false;
+            State=Phase.Stopped;
+            return true;
+        }
+
+        // Called only after the session and local combat controller confirmed a
+        // raise in this same attempt. Never reopen admission or replay a click.
+        internal void ResumeAfterDeath(long now,bool clash=false)
+        {
+            if(fallen is not { } next || cancelRequested || admission!=Admission.Closed ||
+                State is not (Phase.Stopped or Phase.Unconfirmed) || owned!=null || steeringBusy)return;
+            fallen=null;
+            steeringCancelled=contactPending=false;
+            approach=clicked=prefix=null;
+            approachRetryAt=0;
+            approachRetried=false;
+            nextContactScan=now;
+            State=role==Role.Catch && clash ? Phase.Confirmed : next;
         }
 
         internal void Fail() => Finish(State == Phase.Confirming ? Phase.Unconfirmed : Phase.Failed);
@@ -393,10 +445,10 @@ public sealed class BozjaDuo : OmniModuleBase
 
         private void Finish(Phase result)
         {
-            bool dodge = Steering;
+            bool mayBeConsumed = Steering || approach.HasValue;
             Destination = null;
             State = result;
-            if (!steeringBusy && !Release(dodge)) State = Phase.RouteLost;
+            if (!steeringBusy && !Release(mayBeConsumed)) State = Phase.RouteLost;
         }
 
         // Calls into other plugins can synchronously interrupt or unload this round.
@@ -407,6 +459,39 @@ public sealed class BozjaDuo : OmniModuleBase
             // A cancellation inside Walk may predate the first ownership read.
             if (!Active && owned != null && !Release()) State = Phase.RouteLost;
             return false;
+        }
+
+        private bool RetryApproach(long now,Vector3 point,Vector3 dest)
+        {
+            // Only a previously verified route followed by an idle provider
+            // qualifies. An unreadable or replaced path is never reacquired.
+            try
+            {
+                if(owned is { } path)
+                {
+                    if(game.PendingRoute){owned=null;return false;}
+                    if(!CanContinue(Phase.Waiting) || !CheckPath(path,true) ||
+                        !CanContinue(Phase.Waiting) || owned!=null || approachRetried)return false;
+                    if(!game.CanWalk || !CanContinue(Phase.Waiting))return false;
+                    approachRetryAt=now+200;
+                    approachRetryFrom=point;
+                    return false;
+                }
+                if(approachRetryAt==0 || approachRetried)return false;
+                if(game.PendingRoute || !game.CanWalk || !CanContinue(Phase.Waiting) ||
+                    Vector3.DistanceSquared(point,approachRetryFrom)>.25f)
+                {approachRetryAt=0;return false;}
+                if(now<approachRetryAt)return false;
+                approachRetried=true;
+                approachRetryAt=0;
+                return game.ContactPoint==dest && CanContinue(Phase.Waiting);
+            }
+            catch
+            {
+                owned=null;
+                approachRetryAt=0;
+                return false;
+            }
         }
 
         internal void Update(long now, Role selected, Frame frame)
@@ -433,12 +518,22 @@ public sealed class BozjaDuo : OmniModuleBase
             }
 
             var party = frame.Party;
-            if (party.Zone != Territory || selected != role || !frame.Alive || party.Count is < 0 or > 8 ||
+            if (party.Zone != Territory || selected != role || party.Count is < 0 or > 8 ||
                 (admitted.Self != 0 && party.Self != admitted.Self) ||
                 (admitted.Count >= 2 && party.Count != admitted.Count) ||
                 (admitted.Valid && !admitted.SameParty(party)))
             {
                 Cancel();
+                return;
+            }
+            if (!frame.Alive)
+            {
+                var phase=State;
+                Cancel();
+                // A click already sent is not proof of a clash. Resume only
+                // steering in that case, with no second interaction window.
+                if (phase is Phase.Waiting or Phase.Confirming or Phase.Confirmed or Phase.Selected)
+                    fallen=phase==Phase.Confirming ? Phase.Selected : phase;
                 return;
             }
 
@@ -479,8 +574,18 @@ public sealed class BozjaDuo : OmniModuleBase
             }
 
             if (!frame.Ready) { Cancel(); return; }
+            if (frame.Clash && State==Phase.Waiting)
+            {
+                // Capture even a single observed frame before checking the path.
+                // Leave the QTE to DR and keep the rest of this attempt alive.
+                approach=null;
+                contactPending=false;
+                if(!Release(true))RouteTrace("clash-relinquished",frame);
+                if(CanContinue(Phase.Waiting))Finish(Phase.Confirmed);
+                return;
+            }
             if (Destination is { } goal && (!frame.Combat || frame.Clash ||
-                !game.InsideArena(new(point.X, point.Z), 0) ||
+                !CanSteerFrom(point,goal) ||
                 Vector2.DistanceSquared(new(point.X, point.Z), goal) <= ArrivalSquared))
             {
                 var phase = State;
@@ -541,6 +646,7 @@ public sealed class BozjaDuo : OmniModuleBase
             if (!frame.Combat)
             {
                 // Do not keep walking toward an interaction after combat has ended.
+                contactPending=false;
                 if (approach.HasValue)
                 {
                     approach=null;
@@ -548,7 +654,6 @@ public sealed class BozjaDuo : OmniModuleBase
                 }
                 return;
             }
-            if (frame.Clash) { Cancel(); return; }
             if (now < nextContactScan) return;
             nextContactScan = now + 100;
             var spot=game.ContactPoint;
@@ -556,6 +661,8 @@ public sealed class BozjaDuo : OmniModuleBase
             if (approach!=null && approach!=spot)
             {
                 approach=null;
+                approachRetryAt=0;
+                approachRetried=false;
                 // A replaced or unreadable route cannot be stopped. Stay in Waiting
                 // so a later independent event can be considered once movement is idle.
                 if (!Release(true)) { RouteTrace("approach-relinquished",frame); return; }
@@ -571,9 +678,9 @@ public sealed class BozjaDuo : OmniModuleBase
                 {
                     if (approach.HasValue)
                     {
-                        if (owned is { } path) CheckPath(path);
-                        return;
+                        if(!RetryApproach(now,point,dest))return;
                     }
+                    else { approachRetryAt=0; approachRetried=false; }
                     if (!game.CanWalk || !CanContinue(Phase.Waiting)) return;
                     var mark=Mark(dest);
                     prefix=point;
@@ -585,7 +692,9 @@ public sealed class BozjaDuo : OmniModuleBase
                     return;
                 }
                 if (!Release(true) || !CanContinue(Phase.Waiting)) return;
-                if (approach.HasValue && !game.CanWalk) return;
+                // A contact underfoot may coincide with someone else's route,
+                // notably on a raise. Do not interrupt it by interacting.
+                if (!game.CanWalk) return;
             }
             if (!CanContinue(Phase.Waiting)) return;
             var interact = game.FindContact();
@@ -1453,10 +1562,18 @@ public sealed class BozjaDuo : OmniModuleBase
         {
             if(now<lastTick || now-lastTick>1000)AfterHitch(now);
             var here=XZ(self.Position);
-            if(self.Dead || !ArenaMath.Inside(here,0) || role is not (Role.Catch or Role.Damage))
+            bool outside=JustBeyondFence(here);
+            if(self.Dead || !outside && !ArenaMath.Inside(here,0) || role is not (Role.Catch or Role.Damage))
             { Reset(); return null; }
             lastTick=now;
             Sample(now,actors,role,job,target);
+            if(outside)
+            {
+                // Only the inward route may start beyond the fence. Re-evaluate
+                // normal lanes and hazards as soon as we cross back inside it.
+                BackToCenter=true;
+                return lastGoal=Origin;
+            }
             // 19679 resolves first. Both 6y stacks follow about eight seconds later.
             // Keep one safe X and divide it along Z. Preserve an established ordering.
             int lane=party.Length==1 && !party[0].Dead?stacks.Lanes(now,actors):0;
@@ -1919,8 +2036,8 @@ public sealed class BozjaDuo : OmniModuleBase
     // validated /p rows, in order, with the local monotonic time of observation.
     internal sealed class PartyWords
     {
-        internal const string Legend="集 连刷 · 试 单次 · 准 输出 · 接 接刀 · 助 输出协助 · 守 接刀协助\n行 报名 · 应 确认参加 · 齐 不用再刷 · 开 可以开箱 · 收 核对分配 · 退 退出 · 停 本轮后停 · 限 达到上限";
-        internal const string Letters="集试准接助守行齐开收停应退限";
+        internal const string Legend="集 连刷 · 试 单次 · 准 输出 · 接 接刀 · 助 输出协助 · 守 接刀协助\n行 报名 · 应 确认参加 · 定 收齐参加回复 · 复 复核参加 · 协 仅协助本轮 · 票 现在可报名 · 齐 不用再刷 · 妥 目标已核对 · 兑 本人选择兑换 · 缓 停止、确认不全或不兑换\n开 可以开箱 · 收 核对分配 · 核 分配已核对 · 退 退出 · 停 本轮后停 · 限 达到上限\n回 已出本 · 留 出本保箱 · 止 出本已达上限 · 验 收齐出本回复 · 合 确认可以开箱或收尾 · 启 兑换前仍在场";
+        internal const string Letters="集试准接助守行齐开收停应退限定核回留止验妥缓复合协票兑启";
         internal static bool Candidate(string? line)=>line is {Length:1} && Letters.Contains(line[0]);
         internal readonly Roster Party;
         internal readonly ulong[] Ids;
@@ -1929,7 +2046,108 @@ public sealed class BozjaDuo : OmniModuleBase
         internal readonly Dictionary<ulong,string> Ready=new();
         private const int EchoMs=9_000, AskMs=90_000, ReminderMs=18_000, EarlyMs=30_000, PhaseMs=300_000;
         private readonly HashSet<ulong> standing=new(),received=new(),confirmed=new(),capped=new();
-        internal bool CheckIn=>Party.IsLeader?confirmed.Count==Ids.Length-1:confirmed.Contains(Party.Self);
+        private const int ConfirmMs=12_000;
+        // Allow a participant to signal a missing echo or an incomplete group
+        // before registration or use. Safety also requires its own local proof.
+        internal const int QuietMs=3_200;
+        private long firstRelease,lastRelease;
+        // Allow a brief loading screen to end and a missing-echo veto to arrive.
+        // Overlap the wait with collection, while still covering the last sender.
+        internal bool ReadyToRelease(long now)=>Released && firstRelease>0 &&
+            now-firstRelease>=7500 && now-lastRelease>=6800;
+        internal bool Missing(string key,long now)
+        {
+            if(!requests.TryGetValue(key,out var sent))return false;
+            // Let the leader veto a shared loss first. The other clients still
+            // retain their own veto if the loss affects only one recipient.
+            if(key=="合")return now-sent.At>=3500 || now-Math.Max(lastRelease,sent.At)>=(Party.IsLeader?1500:2050);
+            return now-sent.At>=2000;
+        }
+        private bool Concluding=>requests.ContainsKey("妥") || requests.ContainsKey("兑");
+        internal bool AwaitingRelease=>Concluding || requests.ContainsKey("验");
+        internal bool ReleaseExpired(long now)=>requests.TryGetValue("合",out var sent) && now-sent.At>ConfirmMs;
+        private readonly HashSet<ulong> committed=new(),checkedLoot=new(),verifiedOutside=new();
+        private readonly HashSet<ulong> joiningNow=new(),released=new();
+        private readonly Dictionary<ulong,string> returns=new(),conclusions=new();
+        private long checkedAt,readySince;
+        // "复/协" declares demand; after the existing veto interval a separate
+        // short-lived report confirms that the client can still enter now.
+        private readonly HashSet<ulong> atQueue=new();
+        private long firstTicket,lastTicket,orderSentAt;
+        internal bool SentTicket=>requests.ContainsKey("票");
+        internal bool TicketTime(long now)=>CheckIn && checkedAt>0 && now-checkedAt>=QuietMs;
+        private const long TicketWindow=1800, TicketDeadline=9_600, RecallWindow=2_250;
+        internal bool Answered=>confirmed.Contains(Party.Self);
+        internal bool Joining=>requests.ContainsKey("定");
+        private bool vetoed;
+        internal bool CanWithdraw=>!vetoed && !requests.ContainsKey("缓") &&
+            (Ending && Concluding ||
+             instance!=0 && !inside && (won==0 && (requests.ContainsKey("行") || requests.ContainsKey("应")) ||
+                CanLeave && (requests.ContainsKey("回") || requests.ContainsKey("止"))));
+        private bool AllAnswered=>confirmed.Count==Ids.Length-1;
+        internal bool Determined=>AllAnswered && committed.Count==Ids.Length-1;
+        internal string Confirmation {get;private set;}="复";
+        // Only downgrade a previously declared need. A follower uses the same
+        // final reply slot. A request already sent must instead be vetoed.
+        internal bool WithdrawDemand()
+        {
+            if(Mode!=Mode.Farm || instance==0 || won!=0 || mine is not ("准" or "接") ||
+               requests.ContainsKey("复"))return false;
+            if(Party.IsLeader)Ready[Party.Self]=mine=="接"?"守":"助";
+            else Confirmation="协";
+            return true;
+        }
+        internal bool CheckIn=>Determined && (Party.IsLeader?joiningNow.Count==Ids.Length-1:joiningNow.Contains(Party.Self));
+        internal bool Released=>released.Count==Ids.Length;
+        internal bool CanRegister(long now)
+        {
+            if(!Advance(now) || !Party.IsLeader || !CheckIn || checkedAt==0 || instance==0)return false;
+            if(now-commit>ConfirmMs || now-checkedAt>EchoMs){Fail("本轮参加确认已过期，未报名");return false;}
+            if(Mode==Mode.Farm && !Ready.Values.Any(s=>s is "准" or "接"))
+            {Fail("本轮已无刷取需求，未报名，请重新核对库存");return false;}
+            // Do not let a delayed self echo or a delayed batch reset the clock.
+            // The first outgoing order, not the first incoming reply, starts it.
+            bool all=atQueue.Count==Ids.Length-1;
+            long at=all?lastTicket:now;
+            if(orderSentAt<=0 || at-orderSentAt>TicketDeadline ||
+               at-checkedAt>QuietMs+TicketWindow || firstTicket>0 && at-firstTicket>TicketWindow)
+            {Fail("队员就绪已过期，未报名");return false;}
+            // A peer may stop just after sending its last reply. Give it a
+            // complete chat cooldown and let the leader read the withdrawal.
+            return TicketTime(now) && all && now-lastTicket>=RecallWindow;
+        }
+        internal bool CheckedLoot=>Party.IsLeader?checkedLoot.Count==Ids.Length-1:checkedLoot.Contains(Party.Self);
+        internal bool EndEcho=>conclusions.ContainsKey(Party.Self);
+        internal bool EndConfirmed=>conclusions.Count==Ids.Length;
+        internal bool EndDeferred=>conclusions.ContainsValue("缓");
+        // A payer can only declare its own intent. A departure witness says
+        // nothing about what the sender may spend, even for its own character.
+        private readonly HashSet<ulong> witnessed=new();
+        private long firstWitness,lastWitness;
+        internal bool HasPayers=>Ending && conclusions.ContainsValue("兑");
+        internal bool MyOffer=>Ending && conclusions.GetValueOrDefault(Party.Self)=="兑";
+        private bool PayersPresent=>HasPayers && conclusions.All(p=>p.Value!="兑" || witnessed.Contains(p.Key));
+        internal bool Witnessed=>witnessed.Count==Ids.Length;
+        internal bool WitnessSent=>requests.ContainsKey("启");
+        internal bool DepartureWindow(long now)=>Witnessed && !Failed && firstWitness>0 &&
+            now-lastWitness>=6800 && now-firstWitness<=15_000;
+        internal bool DepartureExpired(long now)=>now-lastRelease>85_000 ||
+            firstWitness>0 && now-firstWitness>15_000 ||
+            !Witnessed && (firstWitness>0 && now-firstWitness>4000 ||
+                requests.TryGetValue("启",out var sent) && now-sent.At>4000);
+        internal bool Returned=>returns.ContainsKey(Party.Self);
+        internal int OutsideCount=>returns.Count;
+        internal string ReturnLabel(ulong id)=>returns.GetValueOrDefault(id) switch
+        {
+            "留"=>"已出本 · 保留箱子",
+            "止"=>"已出本 · 达到上限",
+            "回"=>verifiedOutside.Contains(id)?"出本已核对":"已出本",
+            _=>"等待出本确认"
+        };
+        internal bool AllOutside=>returns.Count==Ids.Length;
+        internal bool OutsideEcho=>verifiedOutside.Contains(Party.Self);
+        internal bool OutsideReady=>AllOutside && verifiedOutside.Count==Ids.Length;
+        private bool Ending=>verdict=="齐" && instance==0;
         internal bool CanLeave{get;private set;}
         internal bool AtCap=>capped.Count!=0;
         internal bool CapEcho=>capped.Contains(Party.Self);
@@ -1979,8 +2197,12 @@ public sealed class BozjaDuo : OmniModuleBase
         {
             if(Failed || now<clock)return false;
             clock=now;
+            if(asked==0 && readySince!=0 && !Party.IsLeader && now-readySince>AskMs)
+                Fail("未收到队长召集，请核对队伍后重新开始");
             if(commit==0 && asked!=0 && now-asked>AskMs)Fail("等待小队准备超时");
             if(commit!=0 && !final && now-commit>EchoMs)Fail("本轮准备结果已过期");
+            if(instance!=0 && !CheckIn && won==0 && now-commit>ConfirmMs)Fail("未收齐本轮参加确认，未报名");
+            if(Ending && !EndConfirmed && now-commit>30_000)Fail("收尾确认不全，未兑换");
             if(won!=0 && opened==0 && now-won>PhaseMs)Fail("等待全队开箱超时");
             if(opened!=0 && !Collected && now-opened>PhaseMs)Fail("等待全队分配超时");
             foreach(var pair in requests)
@@ -1999,8 +2221,22 @@ public sealed class BozjaDuo : OmniModuleBase
         private bool Available(string word,long now)
         {
             if(word=="停")return Participant(Party.Self) && !Last && verdict!="齐";
-            if(word=="应")return instance!=0 && !Party.IsLeader && won==0 && !CheckIn;
-            if(word=="退")return Party.IsLeader && Settling && Collected && !CanLeave;
+            if(word=="票")return instance!=0 && !Party.IsLeader && !inside && won==0 &&
+                TicketTime(now) && now-commit<=ConfirmMs && !SentTicket;
+            if(word=="应")return instance!=0 && !Party.IsLeader && won==0 && !Answered;
+            if(word=="定")return instance!=0 && !Party.IsLeader && won==0 && AllAnswered && !committed.Contains(Party.Self);
+            if(word==Confirmation)return instance!=0 && !Party.IsLeader && won==0 && Determined && !CheckIn;
+            if(word=="合")return !inside && !released.Contains(Party.Self) &&
+                (final && Ending && EndConfirmed && !EndDeferred || CanLeave && OutsideReady && !Last);
+            if(word=="缓")return final && Ending && !Released ||
+                instance!=0 && !inside && (won==0 && Joining && !CheckIn || CanLeave && !Released);
+            if(word is "妥" or "兑")return final && Ending && !EndEcho;
+            if(word=="启")return final && Ending && EndConfirmed && !EndDeferred && HasPayers &&
+                ReadyToRelease(now) && !WitnessSent && (MyOffer || PayersPresent);
+            if(word=="核")return !Party.IsLeader && Settling && Collected && !CheckedLoot;
+            if(word=="退")return Party.IsLeader && Settling && Collected && CheckedLoot && !CanLeave;
+            if(word is "回" or "留" or "止")return Mode==Mode.Farm && !inside && CanLeave && Collected && !Returned;
+            if(word=="验")return Mode==Mode.Farm && !inside && CanLeave && AllOutside && !OutsideEcho;
             if(word=="限")return Mode==Mode.Farm && Settling && !CapEcho;
             if(word=="开")return Settling && !Present(Party.Self);
             if(word=="收")return Settling && Open && report>0 && !Reported(Party.Self);
@@ -2022,6 +2258,7 @@ public sealed class BozjaDuo : OmniModuleBase
             if(!CanSend(word,now))return false;
             requests.TryGetValue(word,out var old);
             requests[word]=(now,old.Attempts+1,true);
+            if(word=="行" && orderSentAt==0)orderSentAt=now;
             if(word==mine){repeatDue=false;waitingVerdict="";}
             return true;
         }
@@ -2031,6 +2268,7 @@ public sealed class BozjaDuo : OmniModuleBase
             var reply=Reply(role,Mode==Mode.Once || needs);
             if(reply=="" || mine!="" && mine!=reply){Fail("分工或目标有变化，请重新启动");return;}
             mine=reply;
+            if(readySince==0)readySince=clock;
             if(Party.IsLeader)Ready[Party.Self]=reply;
         }
 
@@ -2075,15 +2313,100 @@ public sealed class BozjaDuo : OmniModuleBase
                 if(instance==0)Fail("队员已停刷，取消报名");
                 return;
             }
-            if(line=="应")
+            // A participant can miss one reply and be unable to veto while loading.
+            // A fresh positive reply requires seeing the entire preceding round.
+            if(line=="票")
             {
-                if(won==0 && (instance>0 || verdict=="行" || Party.IsLeader && Pending("行")) &&
-                    sender!=Party.Leader && Ready.ContainsKey(sender))confirmed.Add(sender);
+                if(Party.IsLeader && sender!=Party.Leader && instance>0 && !inside && won==0 &&
+                    CheckIn && joiningNow.Contains(sender) && now-checkedAt>=QuietMs-800 &&
+                    now-commit<=ConfirmMs && atQueue.Add(sender))
+                {
+                    if(firstTicket==0)firstTicket=now;
+                    lastTicket=now;
+                }
+                return;
+            }
+            if(line is "应" or "定" or "复" or "协")
+            {
+                if(won!=0 || sender==Party.Leader || Party.IsLeader && !Ready.ContainsKey(sender) ||
+                    !(instance>0 || verdict=="行" || Party.IsLeader && Pending("行")))return;
+                if(line=="应")confirmed.Add(sender);
+                else if(line=="定" && confirmed.Contains(sender))committed.Add(sender);
+                else if(line is "复" or "协" && committed.Contains(sender))
+                {
+                    if(line=="协")
+                    {
+                        if(Mode!=Mode.Farm || !Ready.TryGetValue(sender,out var role) ||
+                           role is not ("准" or "接"))return;
+                        if(joiningNow.Contains(sender)){Fail("参加确认后需求变化，未报名");return;}
+                        Ready[sender]=role=="接"?"守":"助";
+                    }
+                    if(joiningNow.Add(sender) && CheckIn)checkedAt=now;
+                }
+                return;
+            }
+            if(line=="合")
+            {
+                if((Ending && conclusions.GetValueOrDefault(sender) is ("妥" or "兑") ||
+                    CanLeave && verifiedOutside.Contains(sender)) && released.Add(sender))
+                {
+                    if(firstRelease==0)firstRelease=now;
+                    lastRelease=now;
+                }
+                return;
+            }
+            if(line=="启")
+            {
+                if(!HasPayers || EndDeferred || !Ending || witnessed.Contains(sender))return;
+                if(!Released || now-lastRelease<5000 ||
+                    conclusions.GetValueOrDefault(sender)!="兑" && !PayersPresent)
+                {Fail("兑换确认顺序异常，未出发");return;}
+                witnessed.Add(sender);
+                if(firstWitness==0)firstWitness=now;
+                lastWitness=now;
+                return;
+            }
+            if(line is "妥" or "兑" or "缓")
+            {
+                if(line=="缓" && instance!=0)
+                {
+                    vetoed=true;
+                    if(won==0 && !inside)Fail("队员已停止或未确认参加，已取消报名");
+                    else if(CanLeave)Fail("队员已停止或未收齐出本回复，已保留装备箱");
+                    return;
+                }
+                if(Ending || Party.IsLeader && Pending("齐"))
+                {
+                    if(line=="缓")vetoed=true;
+                    if(conclusions.TryGetValue(sender,out string? prior) && prior!=line)
+                    {Fail("收尾意向有变化，未兑换");return;}
+                    conclusions[sender]=line;
+                }
                 return;
             }
             if(instance!=0)
             {
-                if(line=="退" && sender==Party.Leader && Settling && Open){CanLeave=true;return;}
+                if(line=="核" && sender!=Party.Leader && Settling && Collected)
+                {checkedLoot.Add(sender);return;}
+                if(line=="退" && sender==Party.Leader && Settling && Collected && CheckedLoot)
+                {CanLeave=true;return;}
+                // Participants can be in different zones. Read peer returns even while
+                // waiting for our own leave callback, never before an approved departure.
+                if(line is "回" or "留" or "止" or "验")
+                {
+                    if(Mode!=Mode.Farm || !CanLeave || !Collected)return;
+                    if(line=="验")
+                    {
+                        if(returns.ContainsKey(sender))verifiedOutside.Add(sender);
+                        return;
+                    }
+                    if(returns.TryGetValue(sender,out string? prior) && prior!=line)
+                    {Fail("出本意向发生变化，已保留装备箱");return;}
+                    returns[sender]=line;
+                    if(line=="留")Last=true;
+                    if(line=="止")capped.Add(sender);
+                    return;
+                }
                 if(line=="限" && inside && Mode==Mode.Farm){capped.Add(sender);return;}
                 if(line=="开")
                 {
@@ -2147,6 +2470,7 @@ public sealed class BozjaDuo : OmniModuleBase
         internal Plan Resolve(long now)
         {
             if(!Advance(now))return Failed?Plan.Halt:Plan.Wait;
+            if(final && Ending)return Plan.End;
             if(commit==0 || final || Pending("停"))return Plan.Wait;
             final=true;
             if(verdict=="齐")return Plan.End;
@@ -2355,10 +2679,13 @@ public sealed class BozjaDuo : OmniModuleBase
         }
         internal const int InventoryKnown = 1, ReadyToExit = 2, CombatReady = 4, RotationOn = 8,
             TakeAll = 16, WantsRun = 32, Settled = 64, CofferSeen = 128, QueueSent = 256, GoalsDone = 512, GoalsPending = 1024, Helper = 8192, LastRun = 16384, LowSpace = 1<<24;
+        internal const int SettleInvite = 1 << 11;
+        internal const int PreparationCancelled=1<<23;
         internal bool Has(int bits) => (Flags & bits) == bits;
         // Low bits are all missing slots. Farm also requires an available job,
         // room for that item and no coffer of the same type. Keep unknown slots unsealed.
-        internal int WantedBoxes => Has(Helper) ? 0 : !Has(InventoryKnown) ? 31 :
+        // An invitation to settle carries no demand until this character's scan has succeeded.
+        internal int WantedBoxes => Has(Helper) ? 0 : !Has(InventoryKnown) ? (Has(SettleInvite) ? 0 : 31) :
             Need & ~Held & (Mode == Mode.Farm ? Need >> 8 : 31) & 31;
         internal bool Current(long now) => Generation > 0 && Stamp > 0 && now >= Stamp && now-Stamp < 3500;
     }
@@ -3051,6 +3378,11 @@ public sealed class BozjaDuo : OmniModuleBase
         private int disposed;
         internal int Fresh { get; private set; }
         internal bool Complete => Fresh == Ids.Length;
+        internal bool PreparationStopped => transport is LocalTransport { PreparationStopped:true };
+        internal void BeginPreparation()
+        {
+            if(transport is LocalTransport local)local.BeginPreparation();
+        }
         internal Signal Leader => Rows[Array.IndexOf(Ids, Party.Leader)];
         internal Team(Roster party, string build, ITransport? adapter = null)
         {
@@ -3080,7 +3412,7 @@ public sealed class BozjaDuo : OmniModuleBase
         }
 
         internal static bool CanQueue(Roster p, ReadOnlySpan<Signal> members, long now, long round,
-            Mode mode, int sequence, out string reason)
+            Mode mode, int sequence, out string reason, bool submitting=false)
         {
             reason = "等待全队就绪";
             if (!p.IsLeader || round<=0 || sequence<1 || members.Length!=p.Count ||
@@ -3090,8 +3422,9 @@ public sealed class BozjaDuo : OmniModuleBase
             {
                 var x=members[i];
                 if (!x.Current(now) || x.Round!=round || x.Sequence!=sequence || x.Leader!=p.Leader ||
-                    !p.Contains(x.Self) || x.Step!=Stage.Ready || x.Mode!=mode || x.Zone is 0 or Territory ||
-                    x.Has(Signal.LastRun) || x.LastSettled!=members[0].LastSettled ||
+                    !p.Contains(x.Self) || x.Step!=(submitting?Stage.Queue:Stage.Ready) || x.Mode!=mode || x.Zone is 0 or Territory ||
+                    (submitting ? now-x.Stamp>1200 || !x.Has(Signal.RotationOn) || x.Has(Signal.QueueSent) : x.Has(Signal.LastRun)) ||
+                    x.LastSettled!=members[0].LastSettled ||
                     x.Job==0 || x.Has(RedemptionVote.Acknowledge) || x.Has(RedemptionVote.Only) || !x.Has(Signal.CombatReady) || x.Has(Signal.LowSpace) || x.Free<1) return false;
                 for (int j=0;j<i;j++) if (members[j].Self==x.Self) return false;
                 if (x.Role==Role.Catch) catchers++;
@@ -3118,15 +3451,23 @@ public sealed class BozjaDuo : OmniModuleBase
             private readonly MemoryMappedViewAccessor view;
             private readonly Mutex gate;
             private long generation;
+            private Mode preparing;
+            private long initialStops;
+            internal bool PreparationStopped { get; private set; }
+            // A new command may follow Finish before its next periodic publication.
+            internal void BeginPreparation() => preparing=Mode.Off;
             internal LocalTransport(ulong[] ids, int index, string build)
             {
                 Ids=ids;
                 own=index;
-                var name = @"Local\Omni.BozjaDuo." + build + ".idol17." + string.Join(".",Ids.Select(id=>id.ToString("X")));
-                map = MemoryMappedFile.CreateOrOpen(name, Stride*Ids.Length, MemoryMappedFileAccess.ReadWrite);
+                // Keep Signal and the receipt slots unchanged. Two stop counters per leader
+                // follow the rows, one each for Once and Farm. Use a distinct map layout.
+                var name = @"Local\Omni.BozjaDuo." + build + ".prepare1." + string.Join(".",Ids.Select(id=>id.ToString("X")));
+                int bytes=(Stride+2*sizeof(long))*Ids.Length;
+                map = MemoryMappedFile.CreateOrOpen(name, bytes, MemoryMappedFileAccess.ReadWrite);
                 try
                 {
-                    view = map.CreateViewAccessor(0,Stride*Ids.Length);
+                    view = map.CreateViewAccessor(0,bytes);
                     try { gate = new Mutex(false, name+".guard"); }
                     catch { view.Dispose(); throw; }
                 }
@@ -3139,6 +3480,30 @@ public sealed class BozjaDuo : OmniModuleBase
                 catch (AbandonedMutexException) { return true; }
             }
 
+            // Under the same gate as the row write. Before a round is echoed, only
+            // a stop *since our own first matching preparation* can cancel it.
+            // Repeated idle heartbeats and the resulting peer cancellations never
+            // advance this counter. A late joiner takes a new baseline.
+            private void ObservePreparation(in Signal s)
+            {
+                Mode next=s.Sequence==1 && s.LastSettled==0 && s.Zone!=Territory &&
+                    s.Step is (Stage.Inspect or Stage.Ready) ? s.Mode : Mode.Off;
+                PreparationStopped=false;
+                var kind=next==Mode.Off ? preparing : next;
+                if(kind is not (Mode.Farm or Mode.Once))return;
+                int leader=Array.IndexOf(Ids,s.Leader);
+                int slot=Stride*Ids.Length+(leader*2+(kind==Mode.Farm?1:0))*sizeof(long);
+                long stops=view.ReadInt64(slot);
+                if(next!=Mode.Off)
+                {
+                    if(preparing!=next)initialStops=stops;
+                    PreparationStopped=initialStops!=stops;
+                }
+                else if(s.Step==Stage.Halt && s.Has(Signal.PreparationCancelled) && initialStops==stops)
+                    view.Write(slot,stops+1);
+                preparing=next;
+            }
+
             public bool Exchange(Signal s,long now,Span<Signal> rows)
             {
                 if(!TryLock())return false;
@@ -3147,6 +3512,7 @@ public sealed class BozjaDuo : OmniModuleBase
                     view.Read(own*Stride,out Signal prev);
                     if(prev.Self==s.Self && prev.Generation!=s.Generation && prev.Current(now))return false;
                     generation=s.Generation;
+                    ObservePreparation(s);
                     view.Write(own*Stride,ref s);
                     for(int i=0;i<Ids.Length;i++)view.Read(i*Stride,out rows[i]);
                     return true;
@@ -3347,10 +3713,8 @@ public sealed class BozjaDuo : OmniModuleBase
 
             if (!ValidTargets(targetJobsMask) || known-otherKnown != TargetSize(targetJobsMask))
                 return Result(Step.Unknown);
-            // Remote coffer counts cannot change a fully known and collected set.
-            // Keep full-scope checks for every unfinished set, even an unrelated slot.
-            if (unknownBoxes != 0 && missing != 0 && !Restricted(targetJobsMask))
-                return Result(Step.Unknown);
+            // Only an uncertain coffer for an actually missing slot affects this plan.
+            // A malformed bag count or contradictory source is still rejected below.
             for (int i=0; i<5; ++i)
                 if ((unknownBoxes & (1 << i)) != 0 && need[i] != 0) return Result(Step.Unknown);
             if (uncertain || freeSlots is null or < 0 or > 140 || reserve is < 0 or > 140)
@@ -3411,7 +3775,7 @@ public sealed class BozjaDuo : OmniModuleBase
 
         // CN SpecialShop 1770065 and 1770511..1770517. Estimate for missing pieces at this scan.
         // An unopened coffer and the currency balance never count as ownership of its contents.
-        private static int? Cost(BozjaLoot.Decision gear)
+        internal static int? Cost(BozjaLoot.Decision gear)
         {
             if (gear.Owner == 0 || gear.Unknown != 0 || gear.Need.Length != 5) return null;
             int price = 0, count = 0;
@@ -3515,12 +3879,17 @@ public sealed class BozjaDuo : OmniModuleBase
     internal sealed class InventoryView(ulong character)
     {
         internal ulong Character { get; } = character;
+        internal long ReadStarted { get; } = InventoryPort.Now;
+        internal bool FullReview => SnapshotAt.Length!=0 && rawLive.Count==InventoryProbe.All.Length-2;
         internal uint Job;
         internal int Set = -1, BagFree;
         internal bool? CardUnlocked;
         internal bool CountComplete(uint id) => Host.Length>0 && rawLive.ContainsKey(id) && !partial.Contains(id);
         internal string Host = "";
         internal long Revision = -1;
+        // A row that starts a new generation invalidates this sample, but its
+        // generation still constrains the next attempt for this owner and host.
+        internal long HighestRevision { get; private set; } = -1;
         internal bool Complete { get; private set; }
         internal bool ObservedScope { get; set; }
         internal int TargetJobsMask { get; set; }
@@ -3559,6 +3928,8 @@ public sealed class BozjaDuo : OmniModuleBase
         internal string FieldSummary { get; private set; } = "";
         internal string[] ScopeRows { get; private set; } = [];
         internal uint[] Found { get; private set; } = [];
+        // Position rows only. A dresser outfit cannot establish ownership of its pieces.
+        internal (uint Item,uint Job)[] FoundOutfits { get; private set; } = [];
         internal string SourceNote { get; private set; } = "";
         internal int StrictMissing { get; private set; }
         internal int RangeMissing { get; private set; }
@@ -3566,11 +3937,55 @@ public sealed class BozjaDuo : OmniModuleBase
         internal int RangeUnknown => StrictUnknown - RangeMissing;
         internal string ScopeLabel => "Omni";
         internal int RetainerCount(uint id)=>onRetainer.GetValueOrDefault(id);
-        internal bool VerifiedOwned(uint id)=>id is >=30142 and <=30226 && Total(id)>0;
+        // The session owns this boundary. Opening another bag, a newer query or another
+        // item's timestamp cannot turn an old cache hit into evidence for this piece.
+        internal DateTimeOffset SessionStartedUtc { get; set; }
+        private readonly Dictionary<uint,DateTimeOffset> cacheSamples=new();
+        private readonly List<(uint Item,string Area,ulong Holder)> cachedGear=new();
+        private string EmployeeLabel(ulong id)
+        {
+            if(!employees.TryGetValue(id,out var person))return "雇员";
+            if(person.Name.Length!=0)return $"雇员「{person.Name}」";
+            return $"雇员 {employees.Keys.Count(other=>other<id)+1}";
+        }
+
+        // Debug only. List actual item identifiers, never player IDs or retainer names.
+        internal string CoverageDebug()
+        {
+            string Ids(IEnumerable<uint> group)=>string.Join(",",group.Order());
+            return $"Omni 未覆盖=[{Ids(partial)}] 单件为零未确认=[{Ids(rawLive.Keys.Where(x=>x is >=30142 and <=30226 && Observed(x)==0 && Total(x)==null))}]"+
+                $" 套装记录=[{Ids(dresserSets)}] 需更新=[{Ids(Found.Where(NeedsRefresh))}]";
+        }
+        internal string RefreshStores(int mask)
+        {
+            var stores=new HashSet<string>();
+            foreach(var (id,area,holder) in cachedGear)
+            {
+                if(!BozjaLoot.TargetsGear(mask,id) || !NeedsRefresh(id))continue;
+                stores.Add(area=="雇员"?EmployeeLabel(holder):area);
+            }
+            return string.Join("、",stores.Order());
+        }
+        internal bool NeedsRefresh(uint id)=>id is >=30142 and <=30226 &&
+            rawLive.GetValueOrDefault(id)==0 && stored.GetValueOrDefault(id)>0 &&
+            (SessionStartedUtc==default || cacheSamples.GetValueOrDefault(id)<SessionStartedUtc);
+        internal int StaleGear(int mask)
+        {
+            int count=0;
+            foreach(uint id in Found)
+                if(BozjaLoot.TargetsGear(mask,id) && NeedsRefresh(id))++count;
+            return count;
+        }
+        internal bool VerifiedOwned(uint id)=>id is >=30142 and <=30226 && Total(id)>0 && !NeedsRefresh(id);
         internal bool ProvenAbsent(uint id)=>id is >=30142 and <=30226 && Host.Length!=0 && Revision>=0 &&
             SnapshotAt.Length!=0 && Total(id)==0 && rawLive.ContainsKey(50573u+(id-30142)/5);
+        // Only the four regular bags can fund a purchase. A remote count can
+        // protect a gear item from duplication, never pay for one.
+        internal bool CarriesIdols(int price,int keep)=>price>0 && keep>=0 &&
+            BagCount(BozjaLoot.Idol) is int have && have==Live.GetValueOrDefault(BozjaLoot.Idol) &&
+            have>=keep && have-keep>=price;
         internal bool GoalsVerified(int idols)=>Host.Length!=0 && Revision>=0 && SnapshotAt.Length!=0 &&
-            (idols==0 || BagCount(BozjaLoot.Idol)>=idols);
+            StaleGear(TargetJobsMask)==0 && (idols==0 || BagCount(BozjaLoot.Idol)>=idols);
         internal BozjaLoot.OpeningOrder? Prepared { get; private set; }
         internal void Seal(long round,long sequence)
         {
@@ -3593,6 +4008,8 @@ public sealed class BozjaDuo : OmniModuleBase
         internal string ScopeNote(uint id)
         {
             if(DresserSetOnly(id))return "Omni 只有整套收纳记录，无法判断单件。";
+            if(NeedsRefresh(id))
+                return "仅有旧记录或采集时间不明。请重新打开对应仓库，再核对库存。";
             if(!partial.Contains(id))return "";
             return Observed(id)>0 ? "已查到的数量是下限，其他位置可能还有。" :
                 "Omni 未确认覆盖所有容器，暂不判为缺件。";
@@ -3699,7 +4116,7 @@ public sealed class BozjaDuo : OmniModuleBase
                     string name=value.Name=="" ? $"雇员 {n}" : value.Name;
                     int pages=System.Numerics.BitOperations.PopCount((uint)value.Pages);
                     string areas=(pages>0?$"  背包 {pages}/7 页":"")+(value.Equipped?"  身上":"");
-                    lines.Add($"　{name}{areas}  {Age(value.At)}"+(value.Matches>0?$"  相关物品 ×{value.Matches}":""));
+                    lines.Add($"　{name}{areas}"+(value.At==default?"":"  最近记录"+Age(value.At))+(value.Matches>0?$"  相关物品 ×{value.Matches}":""));
                 }
             }
             lines.Add(Coverage("鞍囊"));lines.Add(Coverage("投影台"));lines.Add(Coverage("收藏柜"));
@@ -3713,7 +4130,10 @@ public sealed class BozjaDuo : OmniModuleBase
             {
                 "Inventory"=>"背包","Equipped"=>"身上","Armory"=>"兵装库",_=>Area(loc)
             };
-            if(loc=="Retainer" && Text(row,"holderName") is { Length:>0 } name)area+="「"+name+"」";
+            // Combine pages after the scan. A later row can supply or contradict the name.
+            if(loc=="Retainer" && (!row.TryGetProperty("holderID",out var key) ||
+                !ulong.TryParse(key.ToString(),out var holder) || holder==0) &&
+                Text(row,"holderName") is { Length:>0 } name && !name.Any(char.IsControl))area+="「"+name+"」";
             if(loc=="Retainer" && (type=="RetainerEquippedItems" || code==11000))area+=" 身上";
             else if(loc is "Inventory" or "Retainer")
             {
@@ -3726,7 +4146,9 @@ public sealed class BozjaDuo : OmniModuleBase
                 "ArmoryLegs"=>"·腿部","ArmoryFeets" or "ArmoryFeet"=>"·脚部",_=>""
             };
             if(slot is >=0 and <65535)area+=$" 第{slot+1}格";
-            return $"{area} ×{quantity}"+(Text(row,"source")=="cache" ? "（Omni"+Age(Sample(row))+"）":"");
+            if(Text(row,"source")!="cache")return $"{area} ×{quantity}";
+            var at=Sample(row);
+            return $"{area} ×{quantity}（Omni"+(at==default?" 采集时间未知":Age(at))+"）";
         }
         internal static ulong Number(JsonElement node)
         {
@@ -3765,6 +4187,8 @@ public sealed class BozjaDuo : OmniModuleBase
             }
             else Require(Number(who)==Character,"库存角色不符");
             long revision=checked((long)Number(root.GetProperty("revision")));
+            Require(revision>=HighestRevision,"Omni 库存版本回退，请重新核对");
+            HighestRevision=revision;
             Require(Revision<0 || Revision==revision,"扫描期间库存变化，请重新检查");
             if(Revision<0)ReadSources(who);
             Revision=revision;
@@ -3790,7 +4214,17 @@ public sealed class BozjaDuo : OmniModuleBase
                     string area=Area(loc);
                     Require(area.Length>0,"库存位置未识别");
                     cache=checked(cache+quantity);
-                    Notice(area,Sample(row));hits.Add(area);
+                    var sampled=Sample(row);
+                    Notice(area,sampled);hits.Add(area);
+                    if(item is >=30142 and <=30226)
+                    {
+                        if(sampled>cacheSamples.GetValueOrDefault(item) && sampled<=DateTimeOffset.UtcNow)
+                            cacheSamples[item]=sampled;
+                        ulong heldBy=0;
+                        if(loc=="Retainer" && row.TryGetProperty("holderID",out var whoHeld))
+                            ulong.TryParse(whoHeld.ToString(),out heldBy);
+                        cachedGear.Add((item,area,heldBy));
+                    }
                     if(loc=="Retainer")
                     {
                         onRetainer[item]=checked(onRetainer.GetValueOrDefault(item)+quantity);
@@ -3799,7 +4233,7 @@ public sealed class BozjaDuo : OmniModuleBase
                     if(loc=="GlamourDresser" && item is >=50573 and <=50589)dresserSets.Add(item);
                 }
                 string detail=Detail(row,loc,quantity);
-                if(loc=="Retainer" && Text(row,"holderName").Length==0 &&
+                if(loc=="Retainer" &&
                    row.TryGetProperty("holderID",out var key) && ulong.TryParse(key.ToString(),out var holder) && holder!=0)
                     anonymous.Add((item,holder,detail));
                 else Record(item,detail);
@@ -3817,8 +4251,7 @@ public sealed class BozjaDuo : OmniModuleBase
             foreach(var row in anonymous)
             {
                 string detail=row.Detail;
-                if(employees.TryGetValue(row.Holder,out var holder) && holder.Name.Length>0)
-                    detail="雇员「"+holder.Name+"」"+detail[2..];
+                detail=EmployeeLabel(row.Holder)+detail[2..];
                 Record(row.Item,detail);
             }
             anonymous.Clear();
@@ -3837,6 +4270,8 @@ public sealed class BozjaDuo : OmniModuleBase
             }
             Found=rawLive.Keys.Where(id=>(id is >=30137 and <=30227 || id==BozjaLoot.Card) && Total(id)>0)
                 .OrderBy(id=>id).ToArray();
+            FoundOutfits=rawLive.Keys.Where(id=>id is >=50573 and <=50589 && Observed(id)>0)
+                .Order().Select(id=>(id,BozjaLoot.Jobs[id-50573])).ToArray();
             SnapshotAt=DateTimeOffset.Now.ToString("HH:mm:ss");
             ScopeRows=Describe();
             SourceNote=Complete?"Omni 已确认查询范围。":"Omni 未确认全部仓库。";
@@ -3855,8 +4290,14 @@ public sealed class BozjaDuo : OmniModuleBase
         private Task<string>? request;
         private uint[] ids = [];
         private int index, refreshes;
-        private long deadline, settleAt;
+        private long deadline, settleAt, revisionFloor;
+        private int retryLimit;
         private string? pinnedHost;
+        private ulong scanOwner;
+        // A cancelled scan never yields stock. Keep only its same-character,
+        // same-instance revision bound until a new scan begins.
+        internal long HighestFor(ulong actor,string host) =>
+            actor==scanOwner && host==pinnedHost ? revisionFloor : -1;
         internal static readonly uint[] All = BuildList();
         private static uint[] BuildList()
         {
@@ -3871,7 +4312,7 @@ public sealed class BozjaDuo : OmniModuleBase
         private Func<InventoryView,bool>? openingCheck;
 
         internal void BeginAfterOpen(InventoryView source,bool observed,uint job,int set,
-            IReadOnlyDictionary<uint,uint> credited,Func<bool> unchanged)
+            IReadOnlyDictionary<uint,uint> credited,Func<bool> unchanged,long minimumRevision=0)
         {
             if(Running)return;
             var wins=credited.ToArray();
@@ -3881,8 +4322,9 @@ public sealed class BozjaDuo : OmniModuleBase
             Start(source.Character,All);
             if(!Running)return;
             pinnedHost=source.Host;
+            revisionFloor=Math.Max(source.Revision,minimumRevision);
             openingCheck=v=>valid && v.Character==source.Character && v.Host==source.Host &&
-                v.Revision>=source.Revision && v.Job==job && v.Set==set && unchanged() &&
+                v.Revision>=Math.Max(source.Revision,minimumRevision) && v.Job==job && v.Set==set && unchanged() &&
                 wins.All(x=>v.BagCount(x.Key)==0 && v.Live.GetValueOrDefault(x.Value)==1);
         }
 
@@ -3890,22 +4332,29 @@ public sealed class BozjaDuo : OmniModuleBase
         {
             if(Running)return;
             Begin(owner);
-            if(Running && source.Character==owner && source.Host.Length>0)pinnedHost=source.Host;
+            if(Running && source.Character==owner && source.Host.Length>0)
+            {
+                pinnedHost=source.Host;
+                revisionFloor=source.Revision;
+            }
         }
         internal void Begin(ulong owner) => Start(owner, All);
+        internal void Preview(ulong owner) => Start(owner, All, 2);
         internal void Check(ulong owner, uint box, uint item) =>
             Start(owner, [0, box, item, 50573 + (item - 30142) / 5, 0]);
-        private void Start(ulong owner, uint[] items)
+        private void Start(ulong owner, uint[] items, int retries=3)
         {
             if (Running) return;
             Retryable = false;
             Result = null;
             Error = "";
             if (owner == 0) { Error = "未取得当前角色"; return; }
+            scanOwner=owner;
             current = new(owner);
             ids = items;
             index = refreshes = 0;
             pinnedHost=null;openingCheck=null;
+            retryLimit=retries;revisionFloor=-1;
             settleAt=0;
             deadline = InventoryPort.Now + 60_000;
         }
@@ -3922,8 +4371,9 @@ public sealed class BozjaDuo : OmniModuleBase
 
         private bool RetrySnapshot(InventoryView sample)
         {
-            if (pinnedHost==null || request!=null || refreshes>=3 || InventoryPort.Now+1800>=deadline)
+            if (pinnedHost==null || request!=null || refreshes>=retryLimit || InventoryPort.Now+1800>=deadline)
                 return false;
+            // A retry is another read of the same inventory, never a new authorization.
             current=new InventoryView(sample.Character);
             settleAt=InventoryPort.Now+600*(++refreshes);
             index=0;
@@ -3969,6 +4419,11 @@ public sealed class BozjaDuo : OmniModuleBase
                     pinnedHost??=current.Host;
                     InventoryView.Require(pinnedHost==current.Host,"Omni 宿主已变化，请重新检查");
                 }
+                else
+                {
+                    InventoryView.Require(current.Revision>=revisionFloor,"Omni 库存版本回退，请重新核对");
+                    revisionFloor=current.Revision;
+                }
                 if (++index != ids.Length) return;
                 InventoryPort.Read(current);
                 current.Finish();
@@ -3983,8 +4438,10 @@ public sealed class BozjaDuo : OmniModuleBase
             }
             catch (Exception ex)
             {
+                if(current is { } discarded && discarded.Host==pinnedHost)
+                    revisionFloor=Math.Max(revisionFloor,discarded.HighestRevision);
                 if (current is { } sample && ex is InvalidOperationException &&
-                    ex.Message is ("扫描期间库存变化，请重新检查" or "Omni 与当前角色背包不符" or "物品正在移动") &&
+                    (ex is InventoryNotReady || ex.Message is ("扫描期间库存变化，请重新检查" or "Omni 与当前角色背包不符" or "物品正在移动")) &&
                     RetrySnapshot(sample)) return;
                 bool retry = openingCheck==null && current?.Host.Length > 0 && ex is InventoryNotReady;
                 Cancel();
@@ -4552,6 +5009,59 @@ public sealed class BozjaDuo : OmniModuleBase
             return true;
         }
 
+        // Preserve what was actually worn, including unsaved glamour and materia.
+        // A gearset signature alone cannot describe the temporary outfit.
+        private static unsafe string? EquipmentKey(BzGame.InventoryItem* it, BzInv container, int index,
+            uint want=0, bool trackMove=false)
+        {
+            if (it->IsSymbolic) return null;
+            if (it->ItemId==0) return it->Quantity==0 ? "" : null;
+            if (it->Quantity!=1 || it->Container!=container || it->Slot!=index) return null;
+            uint encoded=it->ItemId+((it->Flags & BzGame.InventoryItem.ItemFlags.HighQuality)!=0 ? 1_000_000u : 0u);
+            if (want!=0 && encoded!=want) return null;
+            var key=new System.Text.StringBuilder(96);
+            key.Append(encoded).Append('/').Append((byte)it->Flags);
+            // Repair and spiritbond can change without changing the loadout.
+            // Keep both for the stricter, one-slot armory relocation witness.
+            if(trackMove)key.Append('/').Append(it->Condition).Append('/').Append(it->SpiritbondOrCollectability);
+            key.Append('/').Append(it->CrafterContentId)
+                .Append('/').Append(it->GlamourId).Append('/').Append(it->Stains[0]).Append('/').Append(it->Stains[1]);
+            for(int j=0;j<5;j++) key.Append('/').Append(it->Materia[j]).Append('/').Append(it->MateriaGrades[j]);
+            return key.ToString();
+        }
+        internal static unsafe string[]? Outfit(ulong owner)
+        {
+            if (!Same(owner)) return null;
+            var mgr=BzGame.InventoryManager.Instance();
+            if (mgr==null) return null;
+            foreach(var op in mgr->PendingOperations) if(!op.IsEmpty)return null;
+            var eq=mgr->GetInventoryContainer(BzInv.EquippedItems);
+            if (eq==null || !eq->IsLoaded || eq->Items==null || eq->Type!=BzInv.EquippedItems || eq->Size!=14)
+                return null;
+            var result=new string[14];
+            for(int i=0;i<result.Length;i++)
+            {
+                var key=EquipmentKey(eq->Items+i,BzInv.EquippedItems,i);
+                if(key==null)return null;
+                result[i]=key;
+            }
+            return Same(owner) ? result : null;
+        }
+
+        // A main-hand change can automatically remove incompatible equipment.
+        // Never accept a changed item or a missing compatible piece as our own.
+        internal static unsafe bool Incompatible(string key,uint role)
+        {
+            int end=key.IndexOf('/');
+            if (end<=0 || !uint.TryParse(key.AsSpan(0,end),out uint encoded) ||
+                !OmenTools.Interop.Game.Lumina.LuminaGetter.TryGetRow(encoded%1_000_000u,out Lumina.Excel.Sheets.Item row) ||
+                !row.ClassJobCategory.IsValid) return false;
+            if (!WeaponClass(row.ClassJobCategory.Value,role)) return true;
+            var player=BzGame.UI.PlayerState.Instance();
+            if(player==null || !player->IsLoaded || role==0) return false;
+            ushort level=player->GetClassJobLevel((int)role,false);
+            return level!=0 && row.LevelEquip>level;
+        }
         internal static unsafe ArmorRoom? ArmorSnapshot(ulong owner, int set, uint gear)
         {
             if (gear is < 30142 or > 30226 || set is < 0 or >= 100 || !Ready(owner)) return null;
@@ -4567,24 +5077,12 @@ public sealed class BozjaDuo : OmniModuleBase
             var eq=mgr->GetInventoryContainer(BzInv.EquippedItems);
             if (page==null || !page->IsLoaded || page->Items==null || page->Type!=type || page->Size!=35 ||
                 eq==null || !eq->IsLoaded || eq->Items==null || eq->Type!=BzInv.EquippedItems || eq->Size!=14) return null;
-            static string? Key(BzGame.InventoryItem* it, BzInv container, int index, uint want)
-            {
-                if (it->IsSymbolic) return null;
-                if (it->ItemId==0) return it->Quantity==0 ? "" : null;
-                if (it->Quantity!=1 || it->Container!=container || it->Slot!=index) return null;
-                uint encoded=it->ItemId+((it->Flags & BzGame.InventoryItem.ItemFlags.HighQuality)!=0 ? 1_000_000u : 0u);
-                if (want!=0 && encoded!=want) return null;
-                string key=$"{encoded}/{(byte)it->Flags}/{it->Condition}/{it->SpiritbondOrCollectability}/"+
-                    $"{it->CrafterContentId}/{it->GlamourId}/{it->Stains[0]}/{it->Stains[1]}";
-                for(int j=0;j<5;j++) key+=$"/{it->Materia[j]}/{it->MateriaGrades[j]}";
-                return key;
-            }
-            string? worn=Key(eq->Items+slot,BzInv.EquippedItems,slot,expected);
+            string? worn=EquipmentKey(eq->Items+slot,BzInv.EquippedItems,slot,expected,trackMove:true);
             if (worn==null) return null;
             var cells=new string[35];
             for(int i=0;i<cells.Length;i++)
             {
-                string? key=Key(page->Items+i,type,i,0);
+                string? key=EquipmentKey(page->Items+i,type,i,trackMove:true);
                 if (key==null) return null;
                 cells[i]=key;
             }
@@ -4685,6 +5183,10 @@ public sealed class BozjaDuo : OmniModuleBase
         private int targetSet, reserve, targetJobsMask;
         private CofferReceipt? receipt;
         private bool cofferRetried;
+        private long minimumRevision, reconcileAfter;
+        private bool awaitingBox;
+        private (long Time,CofferPulse Pulse)? unspent;
+        private string[]? originOutfit, temporaryOutfit;
         private uint job, box, item;
         private long limit;
         private bool observed, cancelled;
@@ -4706,14 +5208,39 @@ public sealed class BozjaDuo : OmniModuleBase
         private static bool Worn(WeaponPlan w) =>
             InventoryPort.WornPart(w.Main,0) && (w.Stone.Id==0 || InventoryPort.WornPart(w.Stone,13));
         private bool MainWorn => weapon is { } w && InventoryPort.WornPart(w.Main,0);
-        private bool TargetWorn => weapon is { } w ? Worn(w) : Matches(targetSet,job,true);
+        private bool SameOutfit(string[]? expected) => expected is {Length:14} &&
+            InventoryPort.Outfit(before.Character) is { } live && expected.SequenceEqual(live);
+        private bool OriginalWorn() => SameOutfit(originOutfit) &&
+            (!before.GearSignatures.ContainsKey(before.Set) || Matches(before.Set,before.Job,true));
+        private bool TargetWorn => weapon is { } w ? Worn(w) && SameOutfit(temporaryOutfit) : Matches(targetSet,job,true);
         private bool SourceIntact(uint current,int set) =>
             current==SourceJob && set==SourceSet &&
-            (previous is { } source ? Worn(source) && Matches(before.Set,before.Job,false) :
-                Matches(before.Set,before.Job,true));
+            (previous is { } source ? Worn(source) && SameOutfit(temporaryOutfit) && Matches(before.Set,before.Job,false) :
+                SameOutfit(originOutfit) && Matches(before.Set,before.Job,true));
         private bool CanReturn(uint current,int set) => weapon is { } w ?
-            current==temporaryJob && set==targetSet && (temporaryJob==w.Job ? Worn(w) : MainWorn) :
+            current==temporaryJob && set==targetSet && SameOutfit(temporaryOutfit) &&
+                (temporaryJob==w.Job ? Worn(w) : MainWorn) :
             current==job && set==targetSet && Matches(targetSet,job,true);
+
+        private bool CaptureTransition(WeaponPlan plan,uint current,int set)
+        {
+            if(set!=targetSet || !Matches(before.Set,before.Job,false))return false;
+            var prior=temporaryOutfit ?? originOutfit;
+            if(prior is not {Length:14} || InventoryPort.Outfit(before.Character) is not {Length:14} live)
+                return false;
+            // Once a temporary job has been observed it cannot acquire or remove
+            // any other piece. The crystal may fill only the vacant base-class slot.
+            bool first=mainReady==0;
+            if(!first && (prior[0]!=live[0] ||
+                prior[13]!=live[13] && !(prior[13].Length==0 && current==plan.Job && Worn(plan))))return false;
+            if(current!=plan.Job && live[13].Length!=0)return false;
+            for(int i=1;i<13;++i)
+                if(prior[i]!=live[i] && !(first && live[i].Length==0 && prior[i].Length!=0 &&
+                    (InventoryPort.Incompatible(prior[i],current) ||
+                     plan.BaseJob!=current && InventoryPort.Incompatible(prior[i],plan.BaseJob))))return false;
+            temporaryOutfit=live;
+            return true;
+        }
         private string Progress => $"第 {attempts}/{maxAttempts} 次，剩余 {Math.Max(0,limit-InventoryPort.Now+999)/1000} 秒";
 #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
         // Separate the previous change from the last confirmed coffer. Neither
@@ -4809,7 +5336,8 @@ public sealed class BozjaDuo : OmniModuleBase
         }
         private bool Valid(InventoryView v) => item != 0 && v.Character == before.Character &&
             BozjaLoot.TargetsJob(targetJobsMask,job) && before.TargetJobsMask==targetJobsMask &&
-            v.Host.Length > 0 && v.Host == before.Host && HasPlan(v,job) && reserve is >= 0 and < 140 &&
+            v.Host.Length > 0 && v.Host == before.Host && v.Revision>=minimumRevision &&
+            HasPlan(v,job) && reserve is >= 0 and < 140 &&
             v.BagFree > reserve && Space(v,item)>0 && v.BagCount(box) == 1 && SameSlot(v,box) &&
             Count(v,item)==0 && (ConfirmedCount==0 || StillHeld(v,box) && ReceiptsIntact(v));
 
@@ -4824,6 +5352,11 @@ public sealed class BozjaDuo : OmniModuleBase
             credited.Clear();
             rooms.Clear();
             before = snapshot;
+            minimumRevision=snapshot.Revision;
+            reconcileAfter=0;
+            awaitingBox=false;
+            unspent=null;
+            originOutfit=temporaryOutfit=null;
             targetJobsMask = snapshot.TargetJobsMask;
             restoredScan=false;
             maxAttempts=1+Math.Clamp(retries,0,20);
@@ -4839,7 +5372,9 @@ public sealed class BozjaDuo : OmniModuleBase
             Error = "";
             if (job != snapshot.Job && snapshot.WeaponScan && !snapshot.GearSignatures.ContainsKey(snapshot.Set))
             { Error = "原战斗装备暂时无法恢复，已保留装备箱 · " + snapshot.OriginIssue; return; }
-            if (!Valid(snapshot)) { Error = "目标装备、库存或职业不符合开箱条件"; return; }
+            if (snapshot.Revision<0 || !Valid(snapshot)) { Error = "目标装备、库存或职业不符合开箱条件"; return; }
+            originOutfit=InventoryPort.Outfit(before.Character);
+            if(originOutfit==null){Error="当前穿戴未就绪，保留装备箱";return;}
             mainReady=0;crystalStep=false;temporaryJob=job;
             if(job!=snapshot.Job && snapshot.WeaponScan)
             {
@@ -4853,6 +5388,7 @@ public sealed class BozjaDuo : OmniModuleBase
         }
         private void Confirm(InventoryView receipt)
         {
+            awaitingBox=false;
             Pending=false;
             if (!credited.TryAdd(box,item)) { Return("装备箱已有到账记录，停止重复处理");return; }
             Opened=true;
@@ -4879,9 +5415,9 @@ public sealed class BozjaDuo : OmniModuleBase
             int count=ConfirmedCount;
             bool Unchanged()=>ReferenceEquals(start,before) && count==ConfirmedCount && !Pending &&
                 home==Restored && Authorized() && InventoryPort.Job==expectedJob && InventoryPort.Set==expectedSet &&
-                (home ? !start.GearSignatures.ContainsKey(start.Set) || Matches(start.Set,start.Job,true) :
+                (home ? OriginalWorn() :
                     TargetWorn && Matches(start.Set,start.Job,false));
-            probe.BeginAfterOpen(start,observed,expectedJob,expectedSet,credited,Unchanged);
+            probe.BeginAfterOpen(start,observed,expectedJob,expectedSet,credited,Unchanged,minimumRevision);
         }
         internal bool VerifyRestored(InventoryProbe probe,ulong owner,InventoryView source,bool scope)
         {
@@ -4899,9 +5435,10 @@ public sealed class BozjaDuo : OmniModuleBase
             { Return("连续开箱时职业、穿戴或原套装变化，停止后续操作");return; }
             verify.Tick();
             if (verify.Running) return;
-            if (verify.Result is not { } v || v.Character!=before.Character || v.Host!=before.Host ||
+            if (verify.Result is not { } v || v.Character!=before.Character || v.Host!=before.Host || v.Revision<minimumRevision ||
                 v.Job!=job || v.Set!=targetSet || !ReceiptsIntact(v) || !Authorized())
             { Return(verify.Error.Length>0 ? verify.Error : "后续箱的宿主、穿戴、权限或前次到账记录变化");return; }
+            minimumRevision=v.Revision;
             foreach(uint id in frozen)
                 if (!StillHeld(v,id)) { Return("后续箱的授权、数量或格位变化，已保留");return; }
 
@@ -5062,10 +5599,12 @@ public sealed class BozjaDuo : OmniModuleBase
                 RetryEquip(false,current,set);return;
             }
             long now=InventoryPort.Now;
-            if(mainReady==0)mainReady=now+850;
             // The original class may already wear the selected weapon with an empty stone slot.
             if(current==SourceJob && current!=w.BaseJob)return;
             if(current!=w.Job && current!=w.BaseJob){sourceChanged=true;return;}
+            if(sourceChanged || !CaptureTransition(w,current,set))
+            { Halt("换职期间穿戴或套装变化，未覆盖玩家选择，请恢复原装备后复查");return; }
+            if(mainReady==0)mainReady=now+850;
 #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
             if (temporaryJob!=current) equipAfter=NextEquip(now); // failed crystal or cancel on the base class
 #endif
@@ -5081,7 +5620,11 @@ public sealed class BozjaDuo : OmniModuleBase
                 return;
             }
             if(now<mainReady)return;
-            if(cancelled){Pending=false;Return("已取消开箱");return;}
+            if(cancelled)
+            {
+                if(crystalStep)return; // a submitted crystal may still arrive
+                Pending=false;Return("已取消开箱");return;
+            }
             if(current!=w.BaseJob || current==w.Job || w.Stone.Id==0 || sourceChanged)return;
             if(crystalStep && now<retryAt)return;
 #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
@@ -5089,8 +5632,7 @@ public sealed class BozjaDuo : OmniModuleBase
 #endif
             if(!Matches(before.Set,before.Job,false)){Halt("原战斗装备已变化，未处理水晶");return;}
             if(!crystalStep){attempts=0;crystalStep=true;}
-            if(attempts>=maxAttempts)
-            { Pending=false;Return("水晶未生效，保留装备箱");return; }
+            if(attempts>=maxAttempts)return;
             SendEquip(false,false);
         }
 
@@ -5122,8 +5664,86 @@ public sealed class BozjaDuo : OmniModuleBase
         private void Halt(string error)
         {
             verify.Cancel();
+            reconcileAfter=phase is ActionStep.Changing or ActionStep.Restoring or ActionStep.Using ?
+                Math.Max(InventoryPort.Now,limit) : InventoryPort.Now;
             Error = error;
             phase = ActionStep.Idle;
+        }
+
+        // Only the explicit, stopped-session inventory review may settle an
+        // interrupted operation. It cannot equip, consume or continue the batch.
+        internal bool TryReconcile(InventoryView snapshot,out string reason)
+        {
+            var prior=unspent;
+            unspent=null;
+            reason="操作仍在进行或无需复查";
+            if(Running || before==null || !Pending && Restored)return false;
+            try
+            {
+                reason="请等候上一笔操作结算，再检查原角色的库存";
+                if(snapshot.ReadStarted<reconcileAfter || !InventoryPort.Ready(before.Character))return false;
+                reason="请重新核对原角色及同一 Omni 实例的最新库存";
+                if(ReferenceEquals(snapshot,before) || snapshot.Character!=before.Character ||
+                    snapshot.Host!=before.Host || snapshot.Revision<minimumRevision ||
+                    snapshot.Revision<verify.HighestFor(before.Character,before.Host) || !snapshot.FullReview)
+                    return false;
+                minimumRevision=snapshot.Revision;
+                reason=$"请先恢复原职业 {before.Job}、套装 {before.Set+1} 和全部原穿戴，再复查";
+                if(snapshot.Job!=before.Job || snapshot.Set!=before.Set ||
+                    InventoryPort.Job!=before.Job || InventoryPort.Set!=before.Set || !OriginalWorn() ||
+                    before.GearSignatures.TryGetValue(before.Set,out var saved) &&
+                        snapshot.GearSignatures.GetValueOrDefault(before.Set)!=saved)return false;
+
+                var now=new InventoryView(before.Character);
+                InventoryPort.Read(now,countsOnly:true);
+                reason="原角色的装备箱或到账装备尚未核实，请稍后复查";
+                if(now.Job!=before.Job || now.Set!=before.Set || !ReceiptsIntact(snapshot) ||
+                    !ReceiptsIntact(now) || credited.Any(p=>snapshot.BagCount(p.Key)!=0 ||
+                        snapshot.Observed(p.Value) is not >0))return false;
+                bool arrived=awaitingBox && snapshot.BagCount(box)==0 && snapshot.Observed(item)>0 &&
+                    snapshot.Live.GetValueOrDefault(item)==1 && now.Bag.GetValueOrDefault(box)==0 &&
+                    now.Live.GetValueOrDefault(item)==1;
+                if(!credited.ContainsKey(box) && !arrived)
+                {
+                    // Debit without credit (or the inverse) cannot be reconciled.
+                    if(snapshot.BagCount(box)==1 && !SameSlot(snapshot,box) &&
+                        before.Slots.TryGetValue(box,out int originalSlot))
+                        reason=$"装备箱 {box} 已移动，请放回背包第 {originalSlot/35+1} 页第 {originalSlot%35+1} 格再复查";
+                    if(snapshot.BagCount(box)!=1 || !SameSlot(snapshot,box) || Count(snapshot,item)!=0 ||
+                        now.Bag.GetValueOrDefault(box)!=1 || now.Live.GetValueOrDefault(item)!=0 ||
+                        !InventoryPort.CofferSlot(box,before.Slots[box]))return false;
+                    if(awaitingBox)
+                    {
+                        // A quiet bag at a single instant cannot disprove delayed delivery.
+                        var pulse=InventoryPort.CofferState(box);
+                        if(!pulse.Idle || pulse.Used!=pulse.Handled)return false;
+                        reason="装备箱仍在原格，暂未见到账。请间隔 6 秒再复查一次";
+                        if(prior is not { } first || first.Pulse!=pulse)
+                        { unspent=(InventoryPort.Now,pulse);return false; }
+                        if(snapshot.ReadStarted-first.Time<6000)
+                        { unspent=first;return false; }
+                    }
+                }
+                if(!InventoryPort.Ready(before.Character) || InventoryPort.Job!=before.Job ||
+                    InventoryPort.Set!=before.Set || !OriginalWorn())return false;
+                if(arrived && !credited.TryAdd(box,item))return false;
+                Opened=ConfirmedCount!=0;
+                awaitingBox=Pending=false;
+                Restored=true;
+                cancelled=true;
+                authority=null;
+                permitted=null;
+                frozen.Clear();
+                receipt=null;
+                Error="";
+                reason=arrived ? "已核实迟到的装备和原穿戴，可重新启动" : "已核实装备箱、到账记录和原穿戴，可重新启动";
+                return true;
+            }
+            catch(Exception ex)
+            {
+                reason=$"复查暂不可用（{ex.GetType().Name}），仍保留待核记录";
+                return false;
+            }
         }
 
         internal void Tick()
@@ -5140,19 +5760,6 @@ public sealed class BozjaDuo : OmniModuleBase
                 if (InventoryPort.Now >= limit)
                 {
                     if (phase is ActionStep.Checking or ActionStep.Reviewing) Return("库存复查超时");
-                    else if (phase==ActionStep.Changing && previous.HasValue && !sourceChanged &&
-                        InventoryPort.Ready(before.Character) && SourceIntact(InventoryPort.Job,InventoryPort.Set))
-                    {
-                        Pending=false;
-                        Return("下一职业换装超时，已确认仍穿戴前一职业，保留后续箱");
-                    }
-                    else if(phase==ActionStep.Changing && weapon is { } w && MainWorn &&
-                        (InventoryPort.Job==w.Job || InventoryPort.Job==w.BaseJob))
-                    {
-                        previous=null;
-                        temporaryJob=InventoryPort.Job;targetSet=InventoryPort.Set;
-                        Pending=false;Return("主手或水晶未确认，保留装备箱");
-                    }
                     else Halt(phase == ActionStep.Using ? "开箱结果未明，请核对箱子、装备和职业" :
                         "职业切换未确认，请核对原套装"+SignatureConflict());
                     return;
@@ -5176,9 +5783,12 @@ public sealed class BozjaDuo : OmniModuleBase
                         if (verify.Running) return;
                         if (!Authorized() || verify.Result is not { } v || !Valid(v))
                         {
-                            Return(verify.Error.Length > 0 ? verify.Error : "库存或职业已变化，未开箱");
+                            Return(verify.Error.Length > 0 ? verify.Error :
+                                verify.Result is { } changed && changed.Host==before.Host && changed.Revision<minimumRevision ?
+                                "Omni 库存版本回退，保留装备箱" : "库存或职业已变化，未开箱");
                             return;
                         }
+                        minimumRevision=v.Revision;
                         if (NeedChange)
                         {
                             if (v.Job!=current || v.Set!=set || !SourceIntact(current,set) ||
@@ -5195,7 +5805,7 @@ public sealed class BozjaDuo : OmniModuleBase
                         }
                         if (current != job || set != targetSet || v.Job != job || v.Set != targetSet ||
                             InventoryPort.Job != job || InventoryPort.Set != targetSet ||
-                            (!Restored && !TargetWorn))
+                            (Restored ? !OriginalWorn() : !TargetWorn))
                         {
                             Return("目标职业或套装变化，未开箱");
                             return;
@@ -5218,10 +5828,12 @@ public sealed class BozjaDuo : OmniModuleBase
                             (authority==null || !frozen.Remove(box) || !authority.Remove(box)))
                         { Return("追加开箱授权变化，已保留");return; }
                         Pending = true;
+                        awaitingBox=true;
                         phase = ActionStep.Using;
                         limit = InventoryPort.Now + 15_000;
                         if (!InventoryPort.Open(box, v.Slots[box], out receipt))
                         {
+                            awaitingBox=false;
                             Pending = false;
                             Return("装备箱已移动或暂不可用，未开箱");
                         }
@@ -5240,7 +5852,9 @@ public sealed class BozjaDuo : OmniModuleBase
                         else Check(changedWeapon:true);
                         return;
                     case ActionStep.Using:
-                        if (current != job || set != targetSet) { Halt("开箱后职业已变化，请人工核对"); return; }
+                        if (current != job || set != targetSet || (Restored ? !OriginalWorn() :
+                            !TargetWorn || !Matches(before.Set,before.Job,false)))
+                        { Halt("开箱后职业或穿戴已变化，请恢复原装备后复查"); return; }
                         var now = new InventoryView(before.Character);
                         // A bag operation can still be pending after an accepted use. Poll only
                         // until the existing deadline and never reissue or equip underneath it.
@@ -5258,6 +5872,7 @@ public sealed class BozjaDuo : OmniModuleBase
                                 (Restored && (current!=before.Job || set!=before.Set)))
                             { Halt("原套装或当前装备变化，停止核对");return; }
                             receipt=null;
+                            awaitingBox=false;
                             Pending=false;
                             // Never reinsert consumed follow-up authorizations. Only the
                             // initial coffer may get one new, fully verified attempt.
@@ -5284,7 +5899,7 @@ public sealed class BozjaDuo : OmniModuleBase
                         if (current != before.Job || set != before.Set)
                         { RetryEquip(true,current,set);return; }
                         sourceChanged=true;
-                        if(!Matches(before.Set,before.Job,true))return;
+                        if(!OriginalWorn())return;
                         Pending = false;
                         Restored = true;
 #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
@@ -5301,6 +5916,13 @@ public sealed class BozjaDuo : OmniModuleBase
                 else Halt($"物品操作异常（{ex.GetType().Name}），请核对职业和箱子");
             }
         }
+        internal void DetachForReview()
+        {
+            cancelled=true;
+            unspent=null;
+            if(Running)Halt("已切换角色，请核对原穿戴与装备箱。");
+        }
+
         internal void Stop()
         {
             Cancel();
@@ -5598,6 +6220,7 @@ public sealed class BozjaDuo : OmniModuleBase
         internal bool SawLoot => seen.Count > 0;
         internal bool SawCoffer { get; private set; }
         internal bool Stopped => stopped;
+        internal bool AwaitingRegistration => !accepted && !queued && host.QueueState()==QueueView.Idle;
 
         // The callback itself never touches a game object. Verify territory and the
         // game director independently on the next framework update before acting.
@@ -6496,6 +7119,9 @@ public sealed class BozjaDuo : OmniModuleBase
             // Set immediately before the first native callback. An earlier
             // cancellation can still close our shop without leaving a dialog.
             internal bool Selected { get; private set; }
+            // Preserve this across Phase.Finished. A late or partial receipt
+            // must never be reclassified as an unsubmitted, cancelled choice.
+            internal bool MightHaveCharged { get; private set; }
             private Receipt? CheckInventory(bool confirm,out string why)
             {
                 string? issue=BeforeDispatch==null ? "缺少 Omni 库存核对，已停止兑换" :
@@ -6562,6 +7188,7 @@ public sealed class BozjaDuo : OmniModuleBase
                 {
                     int idols = bag.Bag.GetValueOrDefault(BozjaLoot.Idol);
                     int piece = bag.Live.GetValueOrDefault(quote.ItemId);
+                    MightHaveCharged |= piece != 0 || idols != quote.InitialIdols;
                     var actual = Compare(quote, idols, piece, out info);
                     if (actual != Receipt.Pending) return Finish(actual, info, out why);
                     // Any partial delivery permanently disables confirmation. Another
@@ -6604,6 +7231,7 @@ public sealed class BozjaDuo : OmniModuleBase
                 if ((seen with { ObservedAt = quote.ObservedAt }) != quote)
                     return Finish(Receipt.Conflict, "商店、背包或角色已变化，未确认兑换。", out why);
                 phase = Phase.Sent; sentAt = now;
+                MightHaveCharged = true;
                 BzGui.AtkValue confirm = new() { Type = BzGui.AtkValueType.Int, Int = 0 };
                 popup->FireCallback(1, &confirm, true);
                 why = "已发送一次兑换确认，等待雕像扣款及成品入包。"; return Receipt.Pending;
@@ -6834,7 +7462,7 @@ public sealed class BozjaDuo : OmniModuleBase
     {
         private const string Name = "AutoRepair";
 #if !BOZJA_CHECKS
-        internal RepairLease Create() => new(sameSession, Read, SetTemporary);
+        internal RepairLease Create() => new(sameSession, Read, SetTemporary, authorized);
 #endif
 
         private static void Require(bool valid)
@@ -6916,7 +7544,9 @@ public sealed class BozjaDuo : OmniModuleBase
         // IPC/模块.md specifies (moduleName,enabled,affectConfig). Never persist this request.
         private Task<bool> SetTemporary(bool enabled)
         {
-            Require(sameSession() && InventoryPort.Same(owner) && (!enabled || authorized()));
+            // The fresh DR lookup in authorized can run foreign code. Check the actor
+            // and login again at the actual dispatch edge for both directions.
+            Require(sameSession() && InventoryPort.Same(owner));
             var api = DalamudServices.PluginInterface;
             var gate = api.GetIpcSubscriber<string,bool,bool,Task<string>>("OmniToolbox.Module.SetEnabled");
             Require(gate.HasFunction);
@@ -6935,23 +7565,36 @@ public sealed class BozjaDuo : OmniModuleBase
     internal sealed class RepairLease(
         Func<bool> sameSession,
         Func<Task<RepairLease.Status>> read,
-        Func<bool,Task<bool>> setTemporary)
+        Func<bool,Task<bool>> setTemporary,
+        Func<bool>? mayStart = null)
     {
         internal readonly record struct Status(bool Enabled, bool Configured, bool Busy, bool MayEnable, bool CanExecute = true);
-        internal enum Result { Waiting, Ready, Restored, Blocked, Uncertain }
+        internal enum Result { Waiting, Ready, Restored, Blocked, Uncertain, Deferred }
         private enum Phase { Initial, TurningOn, VerifyOn, Held, TurningOff, VerifyOff, Done }
+        private const long Limit = 10_000;
 
         private Phase phase;
         private Task<Status>? probe;
         private Task<bool>? change;
         private bool stopping, owned, inTick, ackUnknown;
         private long probeAt;
-        private long next, due;
+        private long next, due, stopBy, busySince = -1;
+        private bool seenEnabled, externalChange;
         private int failures;
         private Result terminal;
         private string message = "";
 
         internal bool Pending => phase != Phase.Done;
+        // No gameplay lock after the deadline. Retain only this lease for a
+        // late receipt, fresh same-owner readback and, if owed, a single return.
+        internal bool Deferred { get; private set; }
+        internal bool CanRecheck => Deferred && change is { IsCompleted:false } && probe == null && next == long.MaxValue;
+        internal void Recheck()
+        {
+            if (!CanRecheck) return;
+            failures = 0;
+            next = 0;
+        }
         internal bool OwnsTemporaryEnable => owned;
         internal bool StopRequested => stopping;
         internal bool MayHaveChanged => owned || phase is Phase.TurningOn or Phase.VerifyOn or Phase.TurningOff or Phase.VerifyOff;
@@ -7001,10 +7644,13 @@ public sealed class BozjaDuo : OmniModuleBase
 
         private Result Change(bool enabled, long now, out string why)
         {
+            if (enabled && mayStart?.Invoke() == false)
+                return End(Result.Blocked, "启动条件已变化，未启用 Omni 自动修理。", out why);
             // Change state before dispatch, including when dispatch throws.
             phase = enabled ? Phase.TurningOn : Phase.TurningOff;
-            due = now + 10000;
+            due = now + Limit;
             ackUnknown = false;
+            seenEnabled = externalChange = false;
             try { change = setTemporary(enabled) ?? throw new InvalidOperationException(); }
             catch (Exception ex) { change = Task.FromException<bool>(ex); }
             why = enabled ? "正在临时启用自动修理。" : "正在归还自动修理开关。";
@@ -7017,7 +7663,19 @@ public sealed class BozjaDuo : OmniModuleBase
             if (phase == Phase.Done) { why = message; return terminal; }
             if (inTick) { why = "正在核实自动修理。"; return Result.Waiting; }
             inTick = true;
-            try { return Advance(now, out why); }
+            try
+            {
+                if (stopping && stopBy == 0) stopBy = now + Limit;
+                if (stopping && now >= stopBy) Deferred = true;
+                var result = Advance(now, out why);
+                if (!Deferred || result != Result.Waiting) return result;
+                if (why == "正在核对自动修理状态。")
+                    why = message;
+                if (why.Length == 0)
+                    why = "自动修理归还超时，正在单独核对开关。";
+                message = why;
+                return Result.Deferred;
+            }
             catch (Exception ex)
             {
                 bool untouched = phase == Phase.Initial;
@@ -7033,16 +7691,24 @@ public sealed class BozjaDuo : OmniModuleBase
                 return End(Result.Restored, "未改动自动修理开关。", out why);
 
             if (!sameSession()) return Abandon(out why);
-            if (change != null)
+            if (change is { IsCompleted:false })
             {
-                if (!change.IsCompleted)
+                if (now < due)
                 {
-                    if (now >= due) RequestStop();
                     why = stopping ? "等待自动修理开关请求收尾，不重发。" : "等待自动修理开关回执。";
                     return Result.Waiting;
                 }
+                RequestStop();
+                Deferred = true;
+                // Observe independently. A switch seen on is not proof this
+                // request enabled it. Only the original receipt may confer ownership.
+            }
+            else if (change != null)
+            {
                 var ack = change;
                 change = null;
+                InvalidateSnapshot();
+                failures = 0;
                 if (!ack.IsCompletedSuccessfully || !ack.Result)
                 {
                     _ = ack.Exception;
@@ -7050,14 +7716,19 @@ public sealed class BozjaDuo : OmniModuleBase
                     RequestStop();
                 }
                 phase = phase == Phase.TurningOn ? Phase.VerifyOn : Phase.VerifyOff;
-                next = 0;
-                due = now + 10000;
-                probe = null;
+                if (externalChange)
+                    return End(Result.Uncertain, "等待回执时自动修理设置已变化，保留玩家选择。", out why);
+                due = now + Limit;
             }
             // Never use a read that slept across a long frame or zoning.
-            if (probe is { IsCompleted: true } && now - probeAt > 1500) InvalidateSnapshot();
+            if (probe is { IsCompleted: true } && now - probeAt > 1500)
+            {
+                InvalidateSnapshot();
+                return ReadFailed(now, out why);
+            }
 
-            why = "正在核对自动修理状态。";
+            why = change != null ? (message.Length > 0 ? message : "自动修理开关请求超时，正在单独核对，未重发。")
+                                 : "正在核对自动修理状态。";
             if (now < next)
             {
                 if (phase != Phase.Held || stopping || busy) return Result.Waiting;
@@ -7090,7 +7761,21 @@ public sealed class BozjaDuo : OmniModuleBase
             failures = 0;
             var state = completed.Result;
             if (!sameSession()) return Abandon(out why);
+            if (change != null)
+            {
+                // Check once on timeout, then only on invalidation (zone, new
+                // attempt) or completion. Never spin on a lost IPC response.
+                next = long.MaxValue;
+                externalChange |= state.Configured || seenEnabled && !state.Enabled;
+                seenEnabled |= state.Enabled;
+                string observed = state.Enabled ? "开启" : "关闭";
+                string requested = phase == Phase.TurningOn ? "启用" : "关闭";
+                why = $"Omni 自动修理{requested}回执超时，当前{observed}。未重发，可继续刷取，请核对开关。";
+                return Result.Waiting;
+            }
             busy = state.Busy;
+            if (!busy) busySince = -1;
+            else if (busySince < 0) busySince = now;
             if (phase == Phase.Initial)
             {
                 if (stopping) return End(Result.Restored, "未改动自动修理开关。", out why);
@@ -7103,7 +7788,7 @@ public sealed class BozjaDuo : OmniModuleBase
                 {
                     if (state.Configured || !state.MayEnable)
                         return End(Result.Blocked, "自动修理配置或权限未核实，未改动开关。", out why);
-                    if (busy) { next = now + 250; return Result.Waiting; }
+                    if (busy) return WaitForIdle(now, out why);
                     return Change(true, now, out why);
                 }
             }
@@ -7116,6 +7801,8 @@ public sealed class BozjaDuo : OmniModuleBase
                         : "自动修理启用请求未确认，当前关闭，未重发。", out why);
                 if (state.Configured)
                     return End(Result.Uncertain, "自动修理持久设置已变化，未覆盖。", out why);
+                if (phase == Phase.VerifyOn && seenEnabled && !state.Enabled)
+                    return End(Result.Restored, "回执到达时自动修理已由外部关闭，不再接管。", out why);
                 if (state.Enabled != (phase == Phase.VerifyOn))
                 {
                     if (now >= due) return End(Result.Uncertain, "未确认自动修理开关变更，未重发。", out why);
@@ -7141,12 +7828,7 @@ public sealed class BozjaDuo : OmniModuleBase
                 owned = false;
                 return End(Result.Uncertain, "自动修理已被设为常开，保留外部设置。", out why);
             }
-            if (busy)
-            {
-                next = now + 250;
-                why = "等待正在进行的修理结束。";
-                return Result.Waiting;
-            }
+            if (busy) return WaitForIdle(now, out why);
             if (!state.CanExecute)
             {
                 if (!owned) return End(Result.Blocked, "自动修理暂不可用，保留外部开关。", out why);
@@ -7161,10 +7843,30 @@ public sealed class BozjaDuo : OmniModuleBase
             why = owned ? "自动修理已临时开启。" : "保留已开启的自动修理。";
             return Result.Ready;
         }
+        private Result WaitForIdle(long now, out string why)
+        {
+            if (now - busySince >= Limit)
+            {
+                if (!owned) return End(Result.Blocked, "Omni 自动修理持续忙碌，未改动原开关。", out why);
+                RequestStop();
+                Deferred = true;
+            }
+            next = now + (Deferred ? 5000 : 250);
+            why = Deferred ? "Omni 自动修理持续忙碌，可继续刷取。空闲后将核对并归还本次临时开关。"
+                           : "等待正在进行的修理结束。";
+            return Result.Waiting;
+        }
+
         private Result ReadFailed(long now, out string why)
         {
             ++failures;
             busy = true;
+            if (change != null && failures >= 3)
+            {
+                next = long.MaxValue;
+                why = "Omni 自动修理开关回执超时，状态未读到。未重发，可继续刷取，请核对开关。";
+                return Result.Waiting;
+            }
             if (failures >= 3 && !MayHaveChanged)
                 return End(Result.Blocked, "自动修理状态未核实，未改动开关。", out why);
             if (failures >= 3) RequestStop();
@@ -7219,6 +7921,7 @@ public sealed class BozjaDuo : OmniModuleBase
     internal interface ICombatPort
     {
         CombatPlayer Player();
+        bool OwnsLogin(ulong owner)=>owner!=0 && Player().Self==owner;
         bool ExclusiveProvider();
         void Watch(bool on);
         void ResetLocalTarget() { }
@@ -7356,12 +8059,18 @@ public sealed class BozjaDuo : OmniModuleBase
         private string? selected, definition;
         internal bool OutputOnly { get; set; }
         internal bool ExternalRotation { get; set; }
-        private bool external, holdingBoss;
+        private bool external, holdingBoss, wasClashing;
+        internal bool AwaitingRaise { get; private set; }
         internal bool PureUnavailable { get; private set; }
         private const string BuiltIn="VBM Default";
         private string? reserved, reservedDefinition, prepared, preparedDefinition;
-        private ulong reservedOwner;
+        private ulong reservedOwner, visibilityOwner;
+        private string? missedPreset;
         private bool restoringVisibility, readOnlyProbe;
+        private volatile bool loginRevoked;
+        internal void RevokeLogin(){loginRevoked=true;cancelled=true;}
+        private bool CanWrite(ulong owner)=>!loginRevoked && !port.Changed &&
+            port.ExclusiveProvider() && port.OwnsLogin(owner) && !loginRevoked && !port.Changed;
         private static bool Pure(string json)
         {
             // A positive job rotation is also required by HasRotation. Unknown modules
@@ -7384,13 +8093,33 @@ public sealed class BozjaDuo : OmniModuleBase
             return true;
         }
 
-        // Exactly one synchronous save=false operation pair. Never span a frame or
-        // restore through a replacement provider. No writes in the periodic poll.
+        // Keep the temporary visibility within this call. A failed setter can
+        // still have taken effect. Re-read before one bounded recovery attempt.
+        private void RestoreVisibility(ulong owner)
+        {
+            for(int attempt=0;attempt<2;++attempt)
+            {
+                if(!CanWrite(owner))break;
+                try
+                {
+                    if(!port.HideDefaults())
+                    {
+                        if(!CanWrite(owner))break;
+                        port.HideDefaults(true);
+                    }
+                    if(CanWrite(owner) && port.HideDefaults()){restoringVisibility=false;return;}
+                }
+                catch { /* No further write unless the same owner and current value are confirmed. */ }
+            }
+            throw new InvalidOperationException("默认预设可见性归还待核对");
+        }
         private T Visible<T>(string name,Func<T> action)
         {
             if(!OutputOnly || readOnlyProbe || !string.Equals(name,BuiltIn,StringComparison.OrdinalIgnoreCase) ||
                port.Preset(name)!=null || !port.HideDefaults())return action();
-            if(port.Changed || !port.ExclusiveProvider() || restoringVisibility)
+            if(restoringVisibility)throw new InvalidOperationException("默认预设可见性待核对");
+            visibilityOwner=port.Player().Self;
+            if(!CanWrite(visibilityOwner))
                 throw new InvalidOperationException("默认预设可见性待核对");
             restoringVisibility=true;
             try
@@ -7398,13 +8127,7 @@ public sealed class BozjaDuo : OmniModuleBase
                 if(port.HideDefaults(false))throw new InvalidOperationException("默认预设不可见");
                 return action();
             }
-            finally
-            {
-                if(port.Changed || !port.ExclusiveProvider() ||
-                   !port.HideDefaults(true) || !port.HideDefaults())
-                    throw new InvalidOperationException("默认预设可见性归还待核对");
-                restoringVisibility=false;
-            }
+            finally { RestoreVisibility(visibilityOwner); }
         }
 
         // Park an active player preset across the entire duty. The AI-off command
@@ -7429,14 +8152,40 @@ public sealed class BozjaDuo : OmniModuleBase
             prepared=preparedDefinition=null;
             if(reserved is not { } old)return !restoringVisibility;
             reserved=null;
-            if(!sameProvider || reservedOwner!=owner || owner==0 || port.Changed || !port.ExclusiveProvider() ||
-               port.ForcedOff() || unfinished || owns || Running)return false;
-            if(port.Active()!=null)return port.Active()==old;
+            // Dropping write authority must retain the original name for manual verification.
+            missedPreset=old;
+            bool previouslyPending=unfinished;
             unfinished=true;
-            bool ok=Visible(old,()=>port.Preset(old)==reservedDefinition && port.Active()==null && !port.Changed &&
-                !port.ForcedOff() && port.Set(old) && !port.Changed && port.Active()==old);
-            unfinished=!ok;
+            if(!sameProvider || reservedOwner!=owner || owner==0 || !CanWrite(owner) ||
+               port.ForcedOff() || previouslyPending || owns || Running)return false;
+            var current=port.Active();
+            bool ok=current!=null ? current==old : Visible(old,()=>port.Preset(old)==reservedDefinition &&
+                port.Active()==null && !port.Changed && !port.ForcedOff() && CanWrite(owner) &&
+                port.Set(old) && !port.Changed && port.Active()==old);
+            if(ok){unfinished=false;missedPreset=null;}
             return ok;
+        }
+
+        // Once the live lease is gone, Session is the sole owner of this review.
+        // It survives activation changes without retaining a port or a write capability.
+        internal (ulong Owner,bool CheckPreset,string? Preset,bool Hidden)? DetachMovementRelease()
+        {
+            if(!PendingRelease || Running || watching || owns)return null;
+            var original=reserved??missedPreset;
+            var owner=original!=null?reservedOwner:unfinished?self:visibilityOwner;
+            if(owner==0)return null;
+            var pending=(owner,unfinished || original!=null,original,restoringVisibility);
+            reserved=reservedDefinition=prepared=preparedDefinition=missedPreset=null;
+            unfinished=restoringVisibility=false;
+            return pending;
+        }
+        internal bool ReadReleasedOutput(ulong owner,bool checkPreset,string? preset,bool hidden)
+        {
+            // No Visible(), Watch(), configuration setters, or preset selection here.
+            bool Available()=>!loginRevoked && !Running && !watching && !PendingRelease &&
+                port.OwnsLogin(owner) && port.ExclusiveProvider();
+            return Available() && (!checkPreset || port.Active()==preset) &&
+                (!hidden || port.HideDefaults()) && Available();
         }
         private bool watching, owns, engaged, unfinished, paused, borrowed;
         internal bool ContactPause=>Running && paused;
@@ -7573,9 +8322,10 @@ public sealed class BozjaDuo : OmniModuleBase
         {
             if (Running || unfinished || restoringVisibility) return false;
             if(ExternalRotation && (watching || prepared!=null || reserved!=null || owns))return false;
+            AwaitingRaise=wasClashing=false;
             external=ExternalRotation;
             cancelled = false;
-            Failed = SawCombat = engaged = paused = holdingBoss = false;
+            Failed = SawCombat = engaged = paused = holdingBoss = borrowed = false;
             observation.Reset();
             LastTarget = null;
             nextFocus = nextVerify = 0;
@@ -7671,7 +8421,7 @@ public sealed class BozjaDuo : OmniModuleBase
                 // Record the potential change before dispatch so an exception after applying
                 // the request still leads to a guarded read-back and release.
                 if (cancelled || !Running) return Stop("已中止");
-                if (port.Changed) return Stop("战斗插件已重载");
+                if (!CanWrite(self)) return Stop("角色或战斗插件已变化");
                 owns = true;
                 if (!port.Set(selected))
                 {
@@ -7684,6 +8434,43 @@ public sealed class BozjaDuo : OmniModuleBase
             engaged = true;
             Status = "战斗预设已确认";
             return true;
+        }
+
+        // The session rechecks the live duty, team and movement owner first.
+        // Resume the same attempt without an opener, new target or new preset choice.
+        internal bool ResumeAfterDeath(Role expected,long now)
+        {
+            if(!AwaitingRaise || Running || Failed || cancelled || unfinished || restoringVisibility)return false;
+            try
+            {
+                var player=port.Player();
+                if(player.Self!=self || player.Zone!=Territory || player.Job!=job || expected!=role ||
+                   external!=ExternalRotation || now>=deadline)
+                    return Stop("复起时角色、职责、战斗来源或时限已变化");
+                if(!player.Ready || player.Dead || !player.InCombat)return false;
+                if(!external)
+                {
+                    if(selected==null || definition==null || port.Changed || !port.ExclusiveProvider() ||
+                       port.ForcedOff() || port.Active()!=(borrowed?selected:null) ||
+                       Visible(selected,()=>port.Preset(selected!))!=definition || port.Changed)
+                        return Stop("复起时战斗预设已变化，保留当前选择");
+                    if(cancelled || !AwaitingRaise)return false;
+                    port.Watch(true);
+                    watching=true;
+                }
+                if(cancelled || !AwaitingRaise)return Stop("已中止");
+                engaged=holdingBoss=wasClashing=false;
+                paused=role==Role.Catch && !borrowed && (player.Clash || !port.BossPresent());
+                if(cancelled || !AwaitingRaise)return Stop("已中止");
+                observation.Reset();
+                LastTarget=null;
+                nextFocus=nextVerify=0;
+                AwaitingRaise=false;
+                Running=true;
+                Status=external?"复起后继续战斗，使用外置输出":"复起后继续本场战斗";
+                return true;
+            }
+            catch(Exception ex){return Stop("复起时战斗状态未确认 "+ex.GetType().Name);}
         }
 
         internal void Tick() => TickAt(Environment.TickCount64);
@@ -7704,7 +8491,8 @@ public sealed class BozjaDuo : OmniModuleBase
                 // session armed for a real wipe/recommence or completion notification.
                 if (player.Dead)
                 {
-                    if (End()) Status = "已阵亡，等待团灭或通关";
+                    if (Release(SawCombat || player.InCombat))
+                        Status = AwaitingRaise ? "已阵亡，等待复起、团灭或通关" : "已阵亡，等待团灭或通关";
                     return;
                 }
                 if (!player.Ready) { Stop("角色状态不可用"); return; }
@@ -7754,7 +8542,11 @@ public sealed class BozjaDuo : OmniModuleBase
                 {
                     // This pauses our target changes only. No plugin owns the external preset.
                     bool contact=player.Clash || !port.BossPresent();
-                    if(contact!=paused)LastTarget=null;
+                    if(contact!=paused)
+                    {
+                        LastTarget=null;
+                        if(!contact)Status="首领已现身，使用外置输出";
+                    }
                     paused=contact;
                     if(contact)nextFocus=now+180;
                 }
@@ -7773,6 +8565,7 @@ public sealed class BozjaDuo : OmniModuleBase
                         }
                         // Clear is single-flight. If the transport fails after dispatch,
                         // release stays unresolved and End must not send another Clear.
+                        if(!CanWrite(self)){Stop("接刀前角色或战斗插件已变化");return;}
                         owns = engaged = false;
                         unfinished = true;
                         _ = port.Clear();
@@ -7799,8 +8592,14 @@ public sealed class BozjaDuo : OmniModuleBase
                 if (cancelled || !Running) { Stop("已中止"); return; }
                 if (player.Clash)
                 {
+                    wasClashing=true;
                     Status = "正在拼刀";
                     return;
+                }
+                if(wasClashing)
+                {
+                    wasClashing=false;
+                    Status=paused?"拼刀已结束，等待首领现身":"拼刀已结束，继续战斗";
                 }
                 if (paused || now < nextFocus) return;
                 nextFocus = now + 180;
@@ -7845,28 +8644,40 @@ public sealed class BozjaDuo : OmniModuleBase
 
         // Calls after a completed release are no-ops. An uncertain write or release
         // cannot be replayed against a different provider or a new character.
-        internal bool End()
+        internal bool End()=>Release(false);
+
+        private bool Release(bool resume)
         {
-            if (!Running && !watching) return !unfinished;
+            AwaitingRaise=false;
+            if (!Running && !watching)
+            {
+                selected=definition=null;
+                external=false;
+                return !unfinished;
+            }
             Running = false;
             if(external)
             {
-                external=paused=false;
+                external=AwaitingRaise=resume && !cancelled && !Failed;
+                paused=false;
                 if(!Failed)Status="战斗结束，外置输出由玩家管理";
                 return !unfinished;
             }
             bool restored = !owns && !unfinished;
             try
             {
-                if (owns && !port.Changed && port.ExclusiveProvider() && port.Player().Self == self)
+                if (owns && CanWrite(self))
                 {
                     var current = port.Active();
                     if (current != selected || port.ForcedOff())
                     {
+                        // A clear that we did not issue is not permission to set it again.
+                        resume=false;
                         restored = true; // BMR auto-clear, force-disable, or a newer user selection.
                         if (!Failed) Status = "战斗结束，保留当前预设状态";
                     }
-                    else if (selected != null && Visible(selected,()=>port.Preset(selected!)) == definition && !port.Changed)
+                    else if (selected != null && Visible(selected,()=>port.Preset(selected!)) == definition && CanWrite(self) &&
+                        port.Active()==selected && !port.ForcedOff() && CanWrite(self))
                     {
                         _ = port.Clear();
                         restored = !port.Changed && port.Active() == null;
@@ -7885,7 +8696,8 @@ public sealed class BozjaDuo : OmniModuleBase
                     catch (Exception) { restored = false; }
                     watching = false;
                 }
-                selected = definition = null;
+                AwaitingRaise=restored && resume && !cancelled && !Failed;
+                if(!AwaitingRaise)selected = definition = null;
             }
             if (!restored)
             {
@@ -7920,6 +8732,10 @@ public sealed class BozjaDuo : OmniModuleBase
         }
         private volatile bool changed;
         public bool Changed => changed;
+        public bool OwnsLogin(ulong owner)=>owner!=0 && DalamudServices.ClientState.IsLoggedIn &&
+            !DalamudServices.IsUnloading && !DalamudServices.Framework.IsFrameworkUnloading &&
+            DalamudServices.Framework.IsInFrameworkUpdateThread && DalamudServices.PlayerState.IsLoaded &&
+            DalamudServices.PlayerState.ContentId==owner;
         public void ResetLocalTarget(){changed=false;ResetParry();prisonRequest=0;}
         internal bool NoMovementProvider()
         {
@@ -8148,10 +8964,12 @@ public sealed class BozjaDuo : OmniModuleBase
             ImGui.TextWrapped("等待 Omni 库存。");
             return;
         }
+        int stale=inv.StaleGear(0);
         if(tab==0)
         {
             string gap=inv.StrictMissing>0 ? $"    缺 {inv.StrictMissing} 件" : "";
-            ImGui.TextWrapped($"装备 {plan.Owned}/85{gap}    背包空 {inv.BagFree} 格");
+            ImGui.TextWrapped($"装备 {plan.Owned-stale}/85{gap}    背包空 {inv.BagFree} 格");
+            if(stale>0)ImGui.TextWrapped($"有 {stale} 件只有旧记录，未勾选。请到「仓库」核对。");
             if(inv.StrictUnknown>0)ImGui.TextWrapped(L("ColNotice"));
             if(inv.ObservedScope && !inv.Complete && inv.RangeMissing>0)
                 ImGui.TextWrapped($"仅查了部分仓库，{inv.RangeMissing} 件未查到，可能重复投点或开箱。");
@@ -8161,15 +8979,19 @@ public sealed class BozjaDuo : OmniModuleBase
         }
         if(tab==1)
         {
-            ImGui.TextWrapped($"背包空 {inv.BagFree} 格    更新于 {inv.SnapshotAt}");
+            ImGui.TextWrapped($"背包空 {inv.BagFree} 格    查询于 {inv.SnapshotAt}");
+            if(stale>0)ImGui.TextWrapped($"请重新打开{inv.RefreshStores(0)}，等 Omni 更新采集时间后点「核对库存」。");
             foreach(string line in inv.ScopeRows)ImGui.TextWrapped(line);
             if(inv.StrictUnknown>0)ImGui.TextWrapped("请在 Omni「物品查询」核对仓库记录。");
             return;
         }
         if(tab!=2)return;
-        ImGui.TextUnformatted($"{L("ColIdol")} ×{Count(plan.Idols)}");
-        Tip(BozjaLoot.Idol, plan.Idols);
-        if(inv.StrictUnknown==0 && inv.StrictMissing>0)
+        int? idols=inv.Total(BozjaLoot.Idol);
+        string recorded=inv.CountComplete(BozjaLoot.Idol) ? $"全部记录 {Count(idols)}" :
+            idols>0 ? $"已查到至少 {idols} 枚" : "总量未查全";
+        ImGui.TextUnformatted($"{L("ColIdol")}    背包可用 {Count(inv.BagCount(BozjaLoot.Idol))}    {recorded}");
+        Tip(BozjaLoot.Idol,idols);
+        if(plan.Unknown==0 && inv.StaleGear(plan.TargetJobsMask)==0 && plan.Missing>0)
         {
             var goal=Rewards.Evaluate(plan,config.MinIdols,
                 inv.ObservedScope || inv.CountComplete(BozjaLoot.Idol),inv.GoalsVerified(config.MinIdols));
@@ -8178,11 +9000,14 @@ public sealed class BozjaDuo : OmniModuleBase
         string card = L(inv.CardUnlocked switch { true => "ColLearned", false => "ColNotLearned", _ => "ColUnverified" });
         ImGui.TextUnformatted($"{L("ColCard")} ×{Count(plan.Cards)}  ·  {card}");
         Tip(BozjaLoot.Card, plan.Cards);
-        if(inv.Found.Length>0)
+        int rows=inv.Found.Length+inv.FoundOutfits.Length;
+        if(rows>0)
         {
+            if(inv.FoundOutfits.Length>0)ImGui.TextWrapped("整套记录无法确认各部位，不计入单件数量。");
+            if(!inv.Complete)ImGui.TextWrapped("部分仓库未查全，表中仅列出已查到的数量。");
             float rowHeight=ImGui.GetTextLineHeightWithSpacing();
             if(ImGui.BeginTable("##BozjaLocations",2,ImGuiTableFlags.ScrollY|ImGuiTableFlags.RowBg|ImGuiTableFlags.BordersInnerV,
-                new Vector2(0, rowHeight*Math.Min(10,inv.Found.Length*2+2))))
+                new Vector2(0, rowHeight*Math.Min(10,rows*2+2))))
             {
                 try
                 {
@@ -8190,17 +9015,19 @@ public sealed class BozjaDuo : OmniModuleBase
                     ImGui.TableSetupColumn("存放位置",ImGuiTableColumnFlags.WidthStretch,1.45f);
                     ImGui.TableSetupScrollFreeze(0,1);
                     ImGui.TableHeadersRow();
-                    foreach(uint id in inv.Found)
-                    {
-                        ImGui.TableNextRow();ImGui.TableNextColumn();
-                        ImGui.TextWrapped($"{L("ColItem"+id)} ×{inv.Observed(id)}");
-                        ImGui.TableNextColumn();ImGui.TextWrapped(inv.Locations(id));
-                    }
+                    foreach(var (item,job) in inv.FoundOutfits)Location(item,L("ColJob"+job)+"（整套）");
+                    foreach(uint id in inv.Found)Location(id,L("ColItem"+id));
                 }
                 finally {ImGui.EndTable();}
             }
         }
-        else ImGui.TextWrapped("没有找到相关物品。");
+        else ImGui.TextWrapped(inv.Complete?"没有找到相关物品。":"库存未查全，暂未查到相关物品。请到「仓库」核对。");
+        void Location(uint id,string name)
+        {
+            ImGui.TableNextRow();ImGui.TableNextColumn();
+            ImGui.TextWrapped($"{name} ×{inv.Observed(id)}");
+            ImGui.TableNextColumn();ImGui.TextWrapped(inv.Locations(id)+(inv.NeedsRefresh(id)?" · 待复查":""));
+        }
         string Count(int? n) => n is null or < 0 ? "—" : n.Value.ToString();
         void Tip(uint id, int? total)
         {
@@ -8210,12 +9037,17 @@ public sealed class BozjaDuo : OmniModuleBase
             {
                 ImGui.TextUnformatted(L("ColItem" + id));
                 if(total is >=0)
-                    ImGui.TextUnformatted($"{L("ColTotal")} {total}    {L("ColBagCount")} {Count(inv.BagCount(id))}");
+                {
+                    string label=inv.NeedsRefresh(id)?"上次记录":
+                        id==BozjaLoot.Idol && !inv.CountComplete(id)?"至少持有":L("ColTotal");
+                    ImGui.TextUnformatted($"{label} {total}    {L("ColBagCount")} {Count(inv.BagCount(id))}");
+                }
                 string where = inv.Locations(id);
                 if (!string.IsNullOrWhiteSpace(where)) ImGui.TextUnformatted(where);
                 else if (total is > 0) ImGui.TextUnformatted(L("ColNoLocation"));
                 if(total is null or <0)
                     ImGui.TextUnformatted(inv.DresserSetOnly(id) ? "Omni 只有套装记录，无法判断单件。" : L("ColPartial"));
+                else if(inv.ScopeNote(id) is {Length:>0} note)ImGui.TextWrapped(note);
             }
             finally { ImGui.EndTooltip(); }
         }
@@ -8269,7 +9101,7 @@ public sealed class BozjaDuo : OmniModuleBase
                         ImGui.TableNextColumn();
                         uint gear = BozjaLoot.Gear(box, job);
                         int? count = inv.Total(gear);
-                        DrawGearMark(count);
+                        DrawGearMark(inv.NeedsRefresh(gear)?null:count);
                         Tip(gear, count);
                     }
                 }
@@ -8332,7 +9164,9 @@ public sealed class BozjaDuo : OmniModuleBase
             foreach (uint job in BozjaLoot.Jobs)
             {
                 if(!BozjaLoot.TargetsJob(plan.TargetJobsMask,job))continue;
-                int? count=inv.Total(BozjaLoot.Gear(box,job));
+                uint gear=BozjaLoot.Gear(box,job);
+                if(inv.NeedsRefresh(gear)){++pending;continue;}
+                int? count=inv.Total(gear);
                 if (count>0) continue;
                 if (count!=0) { ++pending;continue; }
                 ++missing;
@@ -8366,9 +9200,10 @@ public sealed class BozjaDuo : OmniModuleBase
         public bool CustomReserve { get; set; }
         internal void MigrateReserve()
         {
-            // Legacy configurations did not distinguish an explicit 5 from the old default.
-            if(!CustomReserve && Reserve==5)Reserve=1;
+            // An old five may also be a player choice. Never lower a saved reserve.
+            Reserve=Math.Clamp(Reserve,0,100);
         }
+        internal bool LegacyReserve=>!CustomReserve && Reserve==5;
         public int Limit { get; set; } = 0;
         // Private implementation limits. Ignore values left in old Omni configurations.
         internal int GearRetries => 3;
@@ -8437,10 +9272,10 @@ public sealed class BozjaDuo : OmniModuleBase
             ["Start"]="只打一次", ["Farm"]="持续补缺", ["Ready"]="准备本轮", ["Rerun"]="检查并开箱",
             ["Open"]="出本自动开箱并换回原装",
             ["Limit"]="通关上限（0 刷到全员达标）", ["Reserve"]="预留背包空位",
-            ["SuggestSpace"]="建议预留 {0} 格", ["SuggestSpaceKnown"]="已核对部位建议至少预留 {0} 格",
+            ["SuggestSpace"]="建议预留 {0} 格", ["SuggestSpaceKnown"]="还有 {0} 件需更新记录",
             ["OpenAfterDuty"]="出本自动开箱", ["OpenAfterDutyHelp"]="连刷时只开本轮获得的箱子。关闭后，拿到可开的箱子就停刷。",
             ["SpendIdols"]="使用雕像补齐缺的装备", ["SpendIdolsHelp"]="全队能换齐后，前往水晶都兑换已确认缺少的装备。",
-            ["AutoRepairRun"]="刷取时自动修理", ["AutoRepairHelp"]="临时开启 Omni 自动修理，结束后恢复原状态。",
+            ["AutoRepairRun"]="刷取时自动修理", ["AutoRepairHelp"]="DR 自动修理已开时跳过。否则临时开启 Omni 自动修理，结束后恢复。",
             ["GuardShock"]="自动防击退", ["StockPending"]="正在核对 Omni 库存…",
             ["StockRetry"]="库存读取失败，可在「装备」页刷新。",
             ["AutoQteOff"]="接刀自动连按需开启 DR「自动完成动态演练」。",
@@ -8459,7 +9294,7 @@ public sealed class BozjaDuo : OmniModuleBase
             ["DrQteHelp"]="接刀位要自动连按，请开启「自动完成动态演练」。",
             ["DrRepairHelp"]="修理只开一处。", ["BmrOptional"]="按需使用", ["NavAuto"]="自动切换寻路",
             ["NoOtherBoss"]="请先关闭原版 BossMod。",
-            ["ReadGear"]="已收集", ["IdolsShort"]="雕像", ["SpaceShort"]="背包空", ["SlotsShort"]="格",
+            ["ReadGear"]="已收集", ["IdolsShort"]="可用雕像", ["SpaceShort"]="背包空", ["SlotsShort"]="格",
             ["Apply"]="记住本队接刀人",
             ["Help"]="只打一次不会自动开箱。持续补缺会先检查库存。全员目标达成、背包不足或角色变动时停止。",
             ["Team"]="队伍", ["Status"]="当前进度", ["Settings"]="刷取设置", ["Refresh"]="刷新状态",
@@ -8646,7 +9481,7 @@ public sealed class BozjaDuo : OmniModuleBase
         bool idle=!s.Active;
         s.panel.Draw(self,s.Party.Zone,ImGui.GetFrameCount(),idle);
         bool helper=s.Helping;
-        int target=config.TargetJobsFor(self);
+        int target=s.JobPrompt?0:config.TargetJobsFor(self);
         void Inline(){ImGui.SameLine();}
         bool Button(string label)=>Pill(label);
         bool Choice(string label,bool selected)=>Pill(label,selected);
@@ -8666,6 +9501,8 @@ public sealed class BozjaDuo : OmniModuleBase
         float width=ImGui.GetContentRegionAvail().X;
         bool wide=width>=unit*30;
         bool teamReady=s.Party.HasLeader;
+        bool inBattleZone=s.Party.Zone==Territory;
+        bool inDuty=inBattleZone || DService.Instance().DutyState.IsDutyStarted;
         bool viaParty=config.ViaParty(self);
 #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
         if(!idle)viaParty=s.ChannelActive;
@@ -8681,6 +9518,17 @@ public sealed class BozjaDuo : OmniModuleBase
             {config.SetComputer(self,false);viaParty=true;changed=true;}
             if(viaParty)Note("使用小队频道 /p 发送“收头弃身余脚”等消息同步进度。");
         }
+        void ChooseRole()
+        {
+            if(teamReady)
+            {
+                RowTitle("分工");
+                if(Choice("接刀",s.Selected==Role.Catch))s.Command("catch");
+                Inline();if(Choice("输出",s.Selected==Role.Damage))s.Command("damage");
+                if(s.Selected==Role.None)Note("建议坦克接刀。能在拼刀前击杀，任选一人即可。");
+            }
+            else Note("请先组成 2–8 人小队。");
+        }
         void Join(float columns){if(width>unit*columns)Inline();}
         if(Pill("刷取###BzPlay",page==0))page=0;
         Inline();if(Pill("装备###BzGear",page==1))page=1;
@@ -8692,9 +9540,34 @@ public sealed class BozjaDuo : OmniModuleBase
             Note((s.Names.GetValueOrDefault(self)??"")+"  ·  "+(s.Party.IsLeader?"队长":"队员"));
         }
         ImGui.Spacing();
+        var reminder=s.RepairReminder;
+        if(s.RepairNotice is {Length:>0} repairNotice)Note(repairNotice);
+        if(reminder.Length>0 && Button("已核对上次修理"))s.ConfirmRepairNotice(reminder);
+        if(s.CanRecheckRepair && Button("核对修理开关"))s.RecheckRepair();
+        if(s.MovementNotice.Length>0)
+        {
+            Note(s.MovementNotice);
+            if(s.CanDismissMovementNotice && Button("已手动恢复，核对 BMR"))s.DismissMovementNotice();
+        }
+        if(idle && s.ReviewRequired)
+        {
+            if(inDuty)Note("请在副本外核对上次操作。");
+            else
+            {
+                Note("上次操作还没核对。只查库存，不会再次使用物品。");
+                if(Pill(s.VoucherNeedsReview?"核对上次兑换":"核对开箱与换装",true,true))s.Command("review");
+                if(s.VoucherCanConfirmNoCharge)
+                {
+                    Join(34);
+                    if(Button("已核实未扣款，重新检查"))s.Command("review unpaid");
+                }
+            }
+            if(page!=0 && s.Message.Length>0)Note(s.Message);
+            ImGui.Spacing();
+        }
         if(page==0)
         {
-            if(idle && s.Party.Zone!=Territory)
+            if(idle && !s.ReviewRequired && !inDuty)
             {
                 RowTitle("目标");
                 if(Choice("收集装备",!helper) && helper)s.Command("worker off");
@@ -8710,9 +9583,8 @@ public sealed class BozjaDuo : OmniModuleBase
                     string caption=subset?$"已选 {BitOperations.PopCount((uint)target)} 个职业":"指定职业";
                     if(Choice(caption+"###chooseJobs",subset || s.JobPrompt))
                     {
-                        chooseJobs=!chooseJobs;
+                        chooseJobs=s.JobPrompt || !chooseJobs;
                         if(!subset && chooseJobs)s.JobPrompt=true;
-                        else if(!subset)s.JobPrompt=false;
                     }
                     if(chooseJobs)
                     {
@@ -8734,22 +9606,18 @@ public sealed class BozjaDuo : OmniModuleBase
                     }
                 }
                 ComputerChoice();
-                if(teamReady)
-                {
-                    RowTitle("分工");
-                    if(Choice("接刀",s.Selected==Role.Catch))s.Command("catch");
-                    Inline();if(Choice("输出",s.Selected==Role.Damage))s.Command("damage");
-                    if(s.Selected==Role.None)Note("建议坦克接刀。能在拼刀前击杀，任选一人即可。");
-                }
-                else Note("请先组成 2–8 人小队。");
+                ChooseRole();
                 requirements.Home(this,s.Selected,viaParty,!config.External(self) || !config.Move(self));
                 if(!helper && s.panel.Waiting)Note(L("StockPending"));
                 else if(!helper && s.panel.Failed)Note(L("StockRetry"));
                 else if(!helper && !s.JobPrompt && s.Plan is {} goal && s.View is {} inv &&
                     goal.Owner==self && inv.Character==self && goal.TargetJobsMask==target)
                 {
-                    string space=string.Format(L(goal.Unknown==0?"SuggestSpace":"SuggestSpaceKnown"),goal.SuggestedSlots);
-                    ImGui.TextWrapped($"{L("ReadGear")} {goal.TargetOwned}/{goal.TargetTotal}    {L("IdolsShort")} {inv.BagCount(BozjaLoot.Idol)?.ToString()??"—"}    {L("SpaceShort")} {inv.BagFree} {L("SlotsShort")}    {space}");
+                    int stale=inv.StaleGear(goal.TargetJobsMask), pending=goal.Unknown+stale;
+                    string space=pending==0 ? string.Format(L("SuggestSpace"),goal.SuggestedSlots) :
+                        string.Format(L("SuggestSpaceKnown"),pending);
+                    ImGui.TextWrapped($"{L("ReadGear")} {goal.TargetOwned-stale}/{goal.TargetTotal}    {L("IdolsShort")} {inv.BagCount(BozjaLoot.Idol)?.ToString()??"—"}    {L("SpaceShort")} {inv.BagFree} {L("SlotsShort")}    {space}");
+                    if(stale>0)Note($"有 {stale} 件只有旧记录。请到「装备 → 仓库」查看。");
                 }
                 if(self!=0)
                 {
@@ -8767,22 +9635,37 @@ public sealed class BozjaDuo : OmniModuleBase
                 }
                 if(config.Repairs(self) && s.RepairIssue.Length>0)Note(s.RepairIssue);
                 ImGui.Spacing();
-                bool canStart=teamReady && s.Selected!=Role.None && (helper || !s.JobPrompt);
+                bool ready=teamReady && s.Selected!=Role.None && (helper || !s.JobPrompt) && !s.SettlingMovement && !s.SettlingRepair;
+                bool canStart=ready && !s.MovementBlocksStart;
                 if(canStart)
                 {
                     string via=viaParty?"party ":"";
                     if(Pill(helper?"持续打工":"持续刷取",true,true))s.Command(via+(!helper && s.RedeemChoice?"farm redeem":"farm"));
                     Inline();if(Button("只打一次"))s.Command(via+"once");
                 }
-                if(canStart && !helper && !viaParty && s.RedeemChoice)
+                if(ready && !helper && !viaParty && s.RedeemChoice)
                 {Join(30);if(Button("只兑换"))s.Command("redeem");}
             }
-            else if(idle)
+            else if(idle && !s.ReviewRequired)
             {
-                if(Pill("接手战斗",true,true))s.Command("resume");
-                Inline();if(Button("通关后分配"))s.Command("settle");
+                if(!inBattleZone)Note("请在副本外准备。");
+                else if(!GameState.IsDutyCompleted)
+                {
+                    ChooseRole();
+                    if(teamReady && s.Selected!=Role.None && !s.MovementBlocksStart && !s.SettlingMovement && !s.SettlingRepair)
+                    {
+                        if(Pill("接手战斗",true,true))s.Command("resume");
+                        Note(viaParty?"只接手战斗，通关后手动分配。":"只接手战斗，通关后可选择分配。");
+                    }
+                }
+                else if(viaParty)Note("通关后临时分配仅限同一台电脑。不同电脑请手动分配。");
+                else
+                {
+                    if(teamReady && !s.SettlingMovement && !s.SettlingRepair && (helper || !s.JobPrompt) && Button("通关后分配"))s.Command("settle");
+                    Note("同机队员都需确认。只投本人缺少的部位，打工时全部放弃。");
+                }
             }
-            else
+            else if(!idle)
             {
                 if(s.Selected!=Role.None)ImGui.TextUnformatted((helper?"打工":"收集装备")+"  ·  "+(s.Selected==Role.Catch?"接刀":"输出"));
                 if(s.Eta.Length>0)ImGui.TextWrapped(s.Eta.Split('\n')[0]);
@@ -8797,7 +9680,8 @@ public sealed class BozjaDuo : OmniModuleBase
             if(Pill("部位",collectionTab==0))collectionTab=0;
             Inline();if(Pill("仓库",collectionTab==1))collectionTab=1;
             Inline();if(Pill("位置",collectionTab==2))collectionTab=2;
-            if(idle)
+            if(idle && inDuty)Note("出本后可刷新库存、开箱。");
+            if(idle && !inDuty && !s.ReviewRequired)
             {
                 Join(22);
                 if(collectionTab==1 && !helper)
@@ -8805,7 +9689,7 @@ public sealed class BozjaDuo : OmniModuleBase
                     if(Button("核对库存"))s.Command("stock");
                 }
                 else if(Button("刷新装备"))s.Command("scan");
-                if(!helper){Join(29);if(Button("检查并开箱"))s.Command("open");}
+                if(!helper && !s.JobPrompt && !s.ReviewRequired && !s.SettlingMovement && !s.SettlingRepair){Join(29);if(Button("检查并开箱"))s.Command("open");}
             }
             Note("85 件理想化装备都能存入收藏柜，背包快满时可去旅馆收纳。");
             if(idle && s.panel.Waiting)Note(L("StockPending"));
@@ -8821,11 +9705,10 @@ public sealed class BozjaDuo : OmniModuleBase
             {
                 ImGui.Spacing();
                 ImGui.TextUnformatted("小队频道 /p");
-                Note("集 连刷  ·  试 单次  ·  准 输出  ·  接 接刀  ·  助 输出协助  ·  守 接刀协助");
-                Note("行 报名  ·  应 确认参加  ·  开 可以开箱  ·  退 退出副本");
-                Note("齐 不用再刷  ·  限 达到上限  ·  停 本轮后停");
+                Note(PartyWords.Legend);
+                Note("停止时会尝试发送一次「缓」通知队友。");
                 Note("收头弃身余脚  ·  头部已入包，身体已放弃，脚部未拿到。");
-                if(idle)Note("每人选好分工并开始。刷取时请勿手动发送口令。");
+                if(idle && !inDuty)Note("每人选好分工并开始。刷取时请勿手动发送口令。");
             }
             if(!teamReady)Note("请先组成 2–8 人小队。");
             if(teamReady && viaParty && idle)
@@ -8835,7 +9718,8 @@ public sealed class BozjaDuo : OmniModuleBase
             if(teamReady && idle)
             {
                 ImGui.Spacing();
-                if(!viaParty)Note("每人选好分工并启动，队长自动报名。");
+                if(!inDuty && !viaParty)Note("每人选好分工并启动，队长自动报名。");
+                if(!s.ReviewRequired)ChooseRole();
                 if(!viaParty && s.Party.IsLeader)
                 {
                     RowTitle("记住接刀人");
@@ -8873,7 +9757,14 @@ public sealed class BozjaDuo : OmniModuleBase
             if(optionsTab==0 && idle)
             {
                 Number("通关上限（0 不限）",config.Limit,0,999,x=>config.Limit=x);
-                Number(L("Reserve"),config.Reserve,0,100,x=>{config.Reserve=x;config.CustomReserve=x!=1;});
+                Number(L("Reserve"),config.Reserve,0,100,x=>{config.Reserve=x;config.CustomReserve=true;});
+                if(config.LegacyReserve)
+                {
+                    Note("已保留原来的 5 格。新版默认预留 1 格。");
+                    if(Button("改为 1 格")){config.Reserve=1;config.CustomReserve=true;changed=true;}
+                    Join(16);
+                    if(Button("保留 5 格")){config.CustomReserve=true;changed=true;}
+                }
                 if(self!=0)
                 {
                     bool repair=config.Repairs(self);
@@ -8934,11 +9825,11 @@ public sealed class BozjaDuo : OmniModuleBase
                 if(Pill("本轮后停",true,true))s.Command("last");
                 same=true;
             }
-            if(s.LastRun)ImGui.TextWrapped("投点后退本，保留箱子。");
-            if(s.CanHelp && !helper && !s.LastRun)
+            if(s.LastRun)ImGui.TextWrapped(helper?"放弃装备后退本，停止刷取。":"投点后退本，保留箱子。");
+            if(s.CanHelp && !helper)
             {
                 if(same)Inline();
-                if(Button("转为打工"))s.Command("worker on");
+                if(Button(s.LastRun?"转为打工，放弃本轮装备":"转为打工"))s.Command("worker on");
                 same=true;
             }
             if(same)Inline();
@@ -8950,9 +9841,12 @@ public sealed class BozjaDuo : OmniModuleBase
     public override bool ResetSettings()
     {
         if (session is { Active:true }) return false;
+#if !BOZJA_CHECKS && !BOZJA_HOST_TEST
+        if(session is { ReviewRequired:true } or { SettlingMovement:true } or { SettlingRepair:true })return false;
+#endif
         session?.SetLocal(Role.None);
 #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
-        if(session is { } owner)owner.RedeemChoice=true;
+        if(session is { } owner){owner.RedeemChoice=true;owner.JobPrompt=false;chooseJobs=false;}
 #endif
         if (JsonSerializer.Serialize(config)==JsonSerializer.Serialize(new Settings())) return false;
         config.Role=Role.None;config.Catcher=config.TeamLeader=0;config.Members=[];config.Reserve=1;config.CustomReserve=false;config.Limit=0;
@@ -8982,13 +9876,23 @@ public sealed class BozjaDuo : OmniModuleBase
                 uint id=BozjaLoot.Boxes[i];
                 int? all=v.Total(id), bag=v.BagCount(id);
                 if(bag is not (0 or 1) || all.HasValue && bag>all ||
-                    all==null && plan.Missing>0 && (!BozjaLoot.Restricted(plan.TargetJobsMask) || plan.Need[i]>0))
+                    all==null && plan.Need[i]>0)
                     ++boxes;
             }
             bool idols=(mode==Mode.Farm || retry) && EffectiveKeep>0 &&
                 !v.CountComplete(BozjaLoot.Idol) && !(plan.Idols>=EffectiveKeep);
             bool noHost=v.Host.Length==0;
-            if(!noHost && plan.Unknown==0 && boxes==0 && !idols && plan.Action!=BozjaLoot.Step.Unknown)
+            // Stale positives still protect against duplicates. Once the carried balance
+            // covers every proven gap, refresh those positives instead of requesting
+            // another duty. A verified new coffer still gets its normal opening first.
+            bool finalCheck=retry || mode==Mode.Farm && (plan.Missing==0 ||
+                plan.Action is not (BozjaLoot.Step.Open or BozjaLoot.Step.Switch) &&
+                Rewards.Cost(plan) is int cost && v.CarriesIdols(cost,EffectiveKeep));
+#if !BOZJA_CHECKS && !BOZJA_HOST_TEST
+            finalCheck|=redeemOnly;
+#endif
+            int stale=finalCheck?v.StaleGear(plan.TargetJobsMask):0;
+            if(!noHost && plan.Unknown==0 && boxes==0 && !idols && stale==0 && plan.Action!=BozjaLoot.Step.Unknown)
             {
                 if(!retry)return false;
                 Go(Stage.Finish,"库存已核对，请重新开始。");
@@ -9000,30 +9904,42 @@ public sealed class BozjaDuo : OmniModuleBase
             if(plan.Unknown>0)missing.Add($"装备 {plan.Unknown} 件");
             if(boxes>0)missing.Add($"装备箱 {boxes} 种");
             if(idols)missing.Add("雕像");
+            if(stale>0)missing.Add($"旧记录 {stale} 件");
             string summary=noHost?"未读到完整库存":missing.Count==0?"物品数量有变化，请重新检查":
                 "数量未查清　"+string.Join("、",missing);
             var hints=new List<string>(5);
             if(noHost)hints.Add("请等背包加载完再试。");
-#if !BOZJA_CHECKS && !BOZJA_HOST_TEST
             else StockHints(v,plan,hints);
-#endif
             if(hints.Count==0)hints.Add("请在「装备 → 仓库」查看记录，打开缺少记录的仓库。");
             Halt("请先核对库存。");
             StockNotice=new(actor,Party.Zone,false,summary,hints.ToArray());
             return true;
         }
 
-#if !BOZJA_CHECKS && !BOZJA_HOST_TEST
         private static void StockHints(InventoryView v,BozjaLoot.Decision plan,List<string> hints)
         {
-            foreach(var line in v.ScopeRows)
-                if(line.Contains("Omni 暂无记录"))hints.Add(line);
-            if(v.Found.Any() && Enumerable.Range(30142,85).Any(id=>
-                BozjaLoot.TargetsGear(plan.TargetJobsMask,(uint)id) && v.DresserSetOnly((uint)id)))
-                hints.Add("投影台只有套装记录，无法判断单件。");
-            hints.Add("请在 Omni「物品查询」核对仓库记录。");
+            string stores=v.RefreshStores(plan.TargetJobsMask);
+            if(stores.Length!=0)
+            {
+                hints.Add($"有记录的装备需复查。请重新打开{stores}。");
+                hints.Add("等 Omni 更新采集时间后点「重新检查」。仅重新查询不会更新仓库记录。");
+            }
+            bool outfit=false, incomplete=false;
+            for(uint id=30142;id<=30226;++id)
+            {
+                if(!BozjaLoot.TargetsGear(plan.TargetJobsMask,id) || v.Total(id)!=null)continue;
+                if(v.DresserSetOnly(id))outfit=true;
+                else if(v.CountComplete(id) && !v.CountComplete(50573u+(id-30142)/5))incomplete=true;
+            }
+            if(outfit)hints.Add("投影台只有套装记录，无法判断单件。请核对所选职业的部位记录。");
+            if(incomplete)hints.Add("投影台套装查询未完成，请打开投影台后重新检查。");
+            if(plan.Unknown>0 || stores.Length==0)
+            {
+                foreach(var line in v.ScopeRows)
+                    if(line.Contains("Omni 暂无记录"))hints.Add(line);
+                hints.Add("请在 Omni「物品查询」核对仓库记录。");
+            }
         }
-#endif
     }
 
 #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
@@ -9314,13 +10230,16 @@ public sealed class BozjaDuo : OmniModuleBase
     {
         private PartyPost? posts;
         private PartyWords? words;
+        private bool fareObserver,channelTrip;
+        private Func<bool>? fareBill;
+        private long nextFareCheck;
         private readonly Dictionary<ulong,PartyReceipt> reports=new();
         private PartyReceipt? proof,sentProof;
-        private long proofAt,nextRead,allowOpen,waitPartySince;
+        private long proofAt,nextRead,allowOpen,waitPartySince,lastChannelWrite;
         private string receiptError="";
         private static bool SameChannelRoster(Roster a,Roster b)=>
             a.HasLeader && b.HasLeader && a.Self==b.Self && a.Leader==b.Leader && a.SameParty(b);
-        internal bool ChannelActive=>words!=null;
+        internal bool ChannelActive=>words!=null || withdrawal!=null;
         private bool StartChannel(Roster party)
         {
             if(!PartyPost.Route(out string issue)){Halt(issue);return false;}
@@ -9330,19 +10249,58 @@ public sealed class BozjaDuo : OmniModuleBase
             words=new PartyWords(party,mode,Now);
             if(completed>0)words.RepeatAt=35_000;
             proof=sentProof=null;proofAt=nextRead=allowOpen=waitPartySince=0;
-            reports.Clear();receiptError="";
+            reports.Clear();receiptError="";fareObserver=channelTrip=false;
             return true;
         }
-        private void StopChannel()
+        // Local automation is already cancelled during this terminal step. Leave
+        // only the original /p writer for one withdrawal, never a background task.
+        private volatile PartyPost? withdrawal;
+        private Roster withdrawParty;
+        private long withdrawBy;
+        private string withdrawalReason="";
+        private void StopChannel(bool withdraw=false)
         {
+            withdrawal?.Dispose();withdrawal=null;
             if(posts==null && words==null)return;
-            posts?.Dispose();posts=null;words=null;
+            if(withdraw && armed && words is { CanWithdraw:true } w &&
+               (step is Stage.Ready or Stage.Queue or Stage.Outside || step==Stage.Inspect && channelTrip) &&
+               (step!=Stage.Queue || !queued))
+            {
+                withdrawParty=w.Party;
+                withdrawBy=Now+1800;
+                withdrawal=posts;posts=null;
+            }
+            posts?.Dispose();posts=null;words=null;fareObserver=channelTrip=false;fareBill=null;nextFareCheck=0;
             reports.Clear();proof=sentProof=null;receiptError="";Board="";
+        }
+        private void Withdraw(long now,PartyPost writer)
+        {
+            bool sent=false,wait=false;
+            try
+            {
+                if(now>withdrawBy || armed || cancelled || step!=Stage.Halt || actor!=withdrawParty.Self ||
+                    !InventoryPort.Same(actor))return;
+                var p=Game.Party();
+                if(!SameChannelRoster(withdrawParty,p) || p.Zone is 0 or Territory || p.Zone!=withdrawParty.Zone)return;
+                if(lastChannelWrite!=0 && now-lastChannelWrite<1530){wait=true;return;}
+                if(!writer.CanSubmit(p) || !ReferenceEquals(withdrawal,writer) || cancelled)return;
+                lastChannelWrite=now;
+                sent=writer.Send(p,"缓");
+            }
+            finally
+            {
+                if(!wait)
+                {
+                    writer.Dispose();withdrawal=null;
+                    Message=withdrawalReason+(sent?"，已提交小队停止通知，送达待确认":"，小队停止通知未发送，请告知队友");
+                }
+            }
         }
         private string PartyProgress(PartyWords w)
         {
             string Label(ulong id)
             {
+                if(step==Stage.Outside && mode==Mode.Farm)return w.ReturnLabel(id);
                 if(w.Reported(id))return "已核对";
                 if(w.Present(id))return "可开箱";
                 if(id==actor)return RoleName(Selected)+" · "+StageLabel(step);
@@ -9369,19 +10327,82 @@ public sealed class BozjaDuo : OmniModuleBase
 
         private bool Post(PartyWords w,string key,long now,string? text=null)
         {
-            if(!armed || cancelled || posts==null || !ReferenceEquals(words,w) || !w.CanSend(key,now))return false;
+            if(!armed || cancelled || posts==null || !ReferenceEquals(words,w) ||
+                lastChannelWrite!=0 && now-lastChannelWrite<1500 || !w.CanSend(key,now))return false;
             var p=Game.Party();
             if(!w.Matches(p) || !posts.CanSubmit(p) || !w.Reserve(key,now))return false;
-            if(posts.Send(p,text??key))return true;
+            if(posts.Send(p,text??key)){lastChannelWrite=now;return true;}
             Halt("小队频道 /p 发送失败，请核对频道设置");
             return false;
         }
 
-        private bool PollChannel(long now)
+        private void MissingReply(PartyWords w,long now,string why)
+        {
+            // One bounded veto while still armed, never a background send after stopping.
+            Post(w,"缓",now);
+            if(armed)Halt(why);
+        }
+
+        private bool FinalRelease(PartyWords w,long now,bool ending)
+        {
+            // Everyone must still be available after reading all of 验 or 妥.
+            // A missing final echo can still be vetoed during the quiet period.
+            Message=ending?"收尾意向已核对，等候队员反馈":"出本意向已核对，等候队员反馈";
+            if(w.ReleaseExpired(now))
+            {Halt(ending?"本轮收尾确认已过期，未兑换":"本轮出本确认已过期，已保留装备箱");return false;}
+            if(!w.Released)
+            {
+                if(w.Missing("合",now))MissingReply(w,now,ending?"收尾确认不全，未兑换":"出本确认不全，已保留装备箱");
+                else Post(w,"合",now);
+                return false;
+            }
+            return w.ReadyToRelease(now) && PollChannel(now,finalRead:true) && !cancelled;
+        }
+
+        // The original cursor remains active until the actual initial teleport
+        // request, including the local Omni check and the interval after handoff.
+        private bool BindChannelFare(long now,Func<bool> check)
+        {
+            if(!armed || mode!=Mode.Farm || step!=Stage.Ready || !me.Has(RedemptionVote.Offer) ||
+               words is not { MyOffer:true, EndDeferred:false, Failed:false } w || !w.ReadyToRelease(now) ||
+               cancelled || Helping || Busy || channelTrip || fareObserver)return false;
+            channelTrip=true;fareBill=check;
+            return true;
+        }
+        private bool VerifyChannelFare()=>channelTrip && words is { MyOffer:true } w &&
+            w.DepartureWindow(Now) && PollChannel(Now,finalRead:true) && !cancelled;
+
+        private bool FareWitness(long now)
+        {
+            if(!armed || cancelled || words is not { HasPayers:true, Released:true, EndDeferred:false } w ||
+               channelTrip!=w.MyOffer || !channelTrip && !fareObserver || w.DepartureExpired(now))
+            {Halt("兑换前在场确认不全或已过期，未出发");return false;}
+            if(channelTrip && now>=nextFareCheck)
+            {
+                nextFareCheck=now+1000;
+                if(fareBill?.Invoke()!=true)
+                {Halt("本人职业、装备、雕像或兑换授权发生变化，未出发");return false;}
+            }
+            Message=channelTrip?"准备传送，等待全队确认":"队友准备兑换，正在核对全员在场";
+            if(!w.WitnessSent){Post(w,"启",now);return false;}
+            return w.DepartureWindow(now) && PollChannel(now,finalRead:true) && !cancelled;
+        }
+        private void ReleaseChannelFare()
+        {
+            StopChannel();
+            armed=false;mode=Mode.Off;
+#if !BOZJA_CHECKS && !BOZJA_HOST_TEST
+            ReleaseRepair();
+#endif
+        }
+
+        private bool PollChannel(long now,bool finalRead=false)
         {
             if(words is not { } w || posts==null)return false;
-            if(step==Stage.Outside || step==Stage.Exit && duty?.Leaving==true)return true;
-            if(now<nextRead)return waitPartySince==0 || step is Stage.Enter or Stage.Center or Stage.Fight;
+            // Preserve this round's cursor through the loading screen. Resume on
+            // the original roster outside, before anyone may spend a coffer.
+            if(step==Stage.Exit && duty?.Leaving==true)return true;
+            if(!finalRead && now<nextRead)return waitPartySince==0 || step is Stage.Enter or Stage.Center or Stage.Fight;
             nextRead=now+150;
             var p=Game.Party();
             bool fighting=step is Stage.Enter or Stage.Center or Stage.Fight;
@@ -9410,6 +10431,9 @@ public sealed class BozjaDuo : OmniModuleBase
                 if(fighting)return true;
                 Halt(receiptError.Length==0?w.Error:receiptError);return false;
             }
+            if((step is Stage.Ready or Stage.Outside || channelTrip) && w.AwaitingRelease &&
+               (p.Zone!=w.Party.Zone || !InventoryPort.Ready(actor)))
+            {Halt(step==Stage.Ready?"收尾时角色状态有变化，未兑换":"出本时角色状态有变化，已保留装备箱");return false;}
             if(w.Last)me.Flags|=Signal.LastRun;
             if(me.Has(Signal.LastRun) && !w.Last && CanLast)
             {
@@ -9441,12 +10465,40 @@ public sealed class BozjaDuo : OmniModuleBase
             if(result==PartyWords.Plan.Halt){Halt(w.Error);return;}
             if(result==PartyWords.Plan.End)
             {
+                // "助/守" also describes a player whose remaining gear is blocked.
+                // A leader's "齐" alone never authorizes anyone to travel or buy.
+                if(!w.EndConfirmed)
+                {
+                    Message="等待全队核对收尾意向";
+                    string vote=Helping || !RedemptionVote.NeedsCheck(me) ? "妥" : "缓";
+#if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BOZJA_REDEEM_CHECKS
+                    if(vote=="妥" && me.Has(RedemptionVote.Offer) && redeemThisRun && !Helping)vote="兑";
+#endif
+                    if(w.Missing(vote,now))MissingReply(w,now,"收尾确认不全，未兑换");
+                    else if(!w.EndEcho)Post(w,vote,now);
+                    return;
+                }
+                if(w.EndDeferred)
+                {
+#if !BOZJA_CHECKS && !BOZJA_HOST_TEST
+                    if(me.Has(RedemptionVote.Funded) && redeemThisRun){Finish(voucherNote);return;}
+#endif
+                    Finish("仍有目标待核或队员未选择兑换，已停止报名，本次不兑换");return;
+                }
+                if(!fareObserver && !FinalRelease(w,now,ending:true))return;
+                if(w.HasPayers && !w.MyOffer)
+                {
+                    fareObserver=true;
+                    if(!FareWitness(now))return;
+                    Finish(Helping?"已完成打工，队友自行核对兑换":"收尾已确认，队友自行核对兑换");
+                    return;
+                }
 #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
                 if(me.Has(RedemptionVote.Offer) && redeemThisRun && !Helping)
                 {
-                    if(RedemptionVote.NeedsCheck(me) || w.Ids.Any(id=>id!=bound.Leader &&
+                    if(!w.MyOffer || RedemptionVote.NeedsCheck(me) || w.Ids.Any(id=>id!=bound.Leader &&
                         (!w.Ready.TryGetValue(id,out var vote) || vote is not ("助" or "守"))))
-                    {Finish("队伍目标未确认，本次不兑换");return;}
+                    {Halt("队伍目标未确认，本次不兑换");return;}
                     if(!CheckDeparture(out var issue)){Halt(voucherNote=issue+"，未出发");return;}
                     DepartAfterReview(now);
                     return;
@@ -9520,6 +10572,12 @@ public sealed class BozjaDuo : OmniModuleBase
             if(!port.VerifyNoDemand(skipped)){Halt(port.Reason);return;}
             Message=why;
             if(me.Has(Signal.LastRun) && !w.Last){lastReady=0;return;}
+            if(!w.CheckedLoot)
+            {
+                Message="本人分配已核对，等待队员核对全部回执";
+                if(!bound.IsLeader)Post(w,"核",now);
+                return;
+            }
             if(!w.CanLeave)
             {
                 Message="分配已核对，等待队长确认退出";
@@ -9530,6 +10588,30 @@ public sealed class BozjaDuo : OmniModuleBase
             if(now-lastReady<1000)return;
             me.Flags|=Signal.ReadyToExit;
             Go(Stage.Exit,"全队已核对分配，正在退出",60_000);Publish(now);
+        }
+        // A late stop can cross another character's exit request. Keep the old cursor
+        // until each player is actually back and has witnessed every player's intent.
+        private bool ReturnChannel(PartyWords w,long now)
+        {
+            if(mode==Mode.Once)return true; // no automatic use or follow-up
+            if(!w.Collected || !w.CheckedLoot || !w.CanLeave || !me.Has(Signal.Settled))
+            {Halt("本轮退出依据不完整，已保留装备箱");return false;}
+            if(!w.AllOutside)
+            {
+                Message=$"已保留装备箱，等待本轮队员出本 {w.OutsideCount}/{bound.Count}";
+                if(!w.Returned)Post(w,me.Has(Signal.LastRun) || w.Last ? "留" :
+                    completed>=limit || w.AtCap ? "止" : "回",now);
+                return false;
+            }
+            if(w.Last){me.Flags|=Signal.LastRun;return true;}
+            if(!w.OutsideReady)
+            {
+                Message="等待全员核对出本意向，暂不开箱";
+                if(w.Missing("验",now))MissingReply(w,now,"出本回复不全，已保留装备箱");
+                else if(!w.OutsideEcho)Post(w,"验",now);
+                return false;
+            }
+            return FinalRelease(w,now,ending:false);
         }
         private bool CheckChannelExit(PartyWords w,DutyPort port,long now)
         {
@@ -9553,8 +10635,6 @@ public sealed class BozjaDuo : OmniModuleBase
         private int lastFrame=-1;
         private ulong lastOwner, pending, scanning;
         private uint lastZone;
-        private long retryAt;
-        private int retries;
         internal volatile bool Readable=false;
         internal bool Failed {get;private set;}
         internal static BozjaLoot.Decision Replan(InventoryView v,int reserve,int mask)
@@ -9575,7 +10655,7 @@ public sealed class BozjaDuo : OmniModuleBase
         internal void Cancel()
         {
             Interlocked.Exchange(ref pending,0UL);
-            Failed=false;probe.Cancel();scanning=0;retryAt=0;retries=0;
+            Failed=false;probe.Cancel();scanning=0;
         }
         internal InventoryView? Tick(ulong actor,bool allowed,long now)
         {
@@ -9588,15 +10668,9 @@ public sealed class BozjaDuo : OmniModuleBase
                 if(wanted!=actor)return null;
                 scanning=actor;Failed=false;
             }
-            if(!probe.Running)
-            {
-                if(now<retryAt)return null;
-                probe.Begin(actor);
-            }
+            if(!probe.Running)probe.Preview(actor);
             probe.Tick();
             if(probe.Running)return null;
-            if(probe.Retryable && retries<2)
-            {retryAt=now+(++retries)*750;return null;}
             var result=probe.Result;
             Cancel();
             if(!InventoryPort.Same(actor))return null;
@@ -9607,6 +10681,110 @@ public sealed class BozjaDuo : OmniModuleBase
     private sealed partial class Session
     {
         internal readonly PanelProbe panel=new();
+        // A recovery click can only complete an old stopped operation. It cannot
+        // grant a second box use, start a duty, or create a new purchase batch.
+        private enum ReviewKind { None, Gear, Purchase, NoCharge }
+        private ReviewKind reviewing;
+        private uint reviewZone;
+        internal bool GearNeedsReview=>!use.Running && (use.Pending || !use.Restored);
+        internal bool ReviewRequired=>GearNeedsReview || VoucherNeedsReview;
+        // Retain terminal receipts only for the lifetime of this activation.
+        // A receipt never transfers an authorization, a retry or another actor's inventory.
+        private Dictionary<ulong,(InventoryUse? Gear,RedeemBatch? Bill)> suspended=new();
+        internal void ShareReviewsFrom(Session previous)
+        {
+            suspended=previous.suspended;
+            previous.suspended=new();
+        }
+        internal void ParkReviews()
+        {
+            if(actor==0)return;
+            reviewing=ReviewKind.None;
+            scan.Cancel();
+            use.DetachForReview();
+            voucher?.DetachForReview();
+            if(GearNeedsReview || VoucherNeedsReview)
+                suspended[actor]=(GearNeedsReview?use:null,VoucherNeedsReview?voucher:null);
+            use=new InventoryUse();
+            voucher=null;
+        }
+        private void ResumeReviews()
+        {
+            if(actor==0 || !suspended.Remove(actor,out var record))return;
+            if(record.Gear!=null)use=record.Gear;
+            voucher=record.Bill;
+            if(ReviewRequired)
+                Message="上次操作还需核对，请先检查装备与雕像。";
+        }
+        private bool ReviewHere()=>!armed && !cancelled && !ReceiptInFlight && !use.Running &&
+            !SettlingRepair && !SettlingMovement &&
+            !combat.Running && !Round.Active && trip==null && !redeemStarting && !redeemArrived &&
+            InventoryPort.Same(actor) && !Game.Combat && !DalamudServices.DutyState.IsDutyStarted &&
+            !DalamudServices.ClientState.IsPvP && DalamudServices.ClientState.TerritoryType is not (0 or Territory)
+            && GameState.IsTerritoryLoaded;
+
+        private bool RequestReview(string command)
+        {
+            bool noCharge=command=="review unpaid";
+            if(command is not ("scan" or "review" or "review unpaid"))return false;
+            if(Active)return true;
+            if(!ReviewRequired)
+            {
+                if(command=="scan")return false;
+                Message="没有需要复核的操作。";
+                return true;
+            }
+            if(noCharge && !VoucherCanConfirmNoCharge)
+            {Message="请先核对本次兑换的到账和扣款。";return true;}
+            if(!ReviewHere())
+            {Message="请在副本外等角色和背包就绪，再核对。";return true;}
+            panel.Cancel();
+            StockNotice=null;
+            View=null;
+            Plan=null;
+            reviewZone=DalamudServices.ClientState.TerritoryType;
+            reviewing=noCharge?ReviewKind.NoCharge:VoucherNeedsReview?ReviewKind.Purchase:ReviewKind.Gear;
+            scan.Begin(actor);
+            Go(Stage.Inspect,"正在核对上次操作，不会自动重试。",65_000);
+            return true;
+        }
+
+        private void AbortReview()
+        {
+            reviewing=ReviewKind.None;
+            scan.Cancel();
+            Go(Stage.Halt,"本次核对已中止，请等角色和背包就绪后重试。");
+        }
+
+        private void TickReview()
+        {
+            bool Valid()=>reviewZone==DalamudServices.ClientState.TerritoryType && ReviewHere() &&
+                Now<deadline && reviewing!=ReviewKind.None;
+            if(!Valid())
+            {
+                AbortReview();
+                return;
+            }
+            scan.Tick();
+            if(scan.Running)return;
+            var kind=reviewing;
+            bool valid=Valid();
+            reviewing=ReviewKind.None;
+            if(!valid || scan.Result is not {} v || v.Character!=actor)
+            {
+                Go(Stage.Halt,"没有取得本角色的新库存，请再次核对。");
+                return;
+            }
+            v.SessionStartedUtc=stockSince;
+            var plan=PanelProbe.Replan(v,config.Reserve,config.TargetJobsFor(actor));
+            View=v;
+            Plan=plan;
+            string note;
+            bool settled=kind==ReviewKind.Gear ? use.TryReconcile(v,out note) :
+                ReviewVoucher(v,out note,kind==ReviewKind.NoCharge);
+            Go(settled?Stage.Finish:Stage.Halt,note);
+        }
+
         private void Preview(bool canRead)
         {
             panel.Readable=canRead && !armed && !Active && !Game.Combat && !DalamudServices.DutyState.IsDutyStarted &&
@@ -9627,21 +10805,23 @@ public sealed class BozjaDuo : OmniModuleBase
             }
             var v=panel.Tick(actor,true,Now);
             if(v==null){if(panel.Failed){View=null;Plan=null;}return;}
+            v.SessionStartedUtc=stockSince;
             var plan=PanelProbe.Replan(v,config.Reserve,config.TargetJobsFor(actor));
             if(cancelled || pending!=null || !InventoryPort.Same(actor))return;
             View=v;Plan=plan;
-            if(DebugOutput.Enabled)Log($"面板库存核对 来源=Omni 持有={plan.Owned} 缺件={v.StrictMissing} 未覆盖={v.StrictUnknown} 时间={v.SnapshotAt} {v.FieldSummary}");
+            if(DebugOutput.Enabled)Log($"面板库存核对 来源=Omni 持有={plan.Owned} 缺件={v.StrictMissing} 未覆盖={v.StrictUnknown} 时间={v.SnapshotAt} {v.FieldSummary} {v.CoverageDebug()}");
         }
     }
 #endif
 
-    private const string Revision = "1.1.0.51";
+    private const string Revision = "1.1.0.52";
     private sealed partial class Session(Settings config)
     {
         private readonly long generation = Random.Shared.NextInt64(1,long.MaxValue);
         private long nextSample, deadline, nextPoll, readyAt;
         private ulong actor;
         private ulong helperOwner;
+        private DateTimeOffset stockSince=DateTimeOffset.UtcNow;
         internal bool JobPrompt { get; set; }
         private int EffectiveKeep=>config.MinIdols;
         internal bool Helping=>actor!=0 && actor==helperOwner;
@@ -9661,13 +10841,20 @@ public sealed class BozjaDuo : OmniModuleBase
         private Stage step;
         private Team? team;
         private Signal me;
-        private sealed record Request(string Command, ulong Character, long Queued) { internal Roster ForParty {get;init;} }
+        private sealed record Request(string Command, ulong Character, long Queued)
+        {
+            internal Roster ForParty {get;init;}
+            internal long KeepRound {get;init;}
+#if !BOZJA_CHECKS && !BOZJA_HOST_TEST
+            internal uint? ReviewZone {get;init;}
+#endif
+        }
         private Request? pending;
         private volatile bool cancelled;
         internal readonly Round Round = new(new Game());
         private readonly CombatController combat = new();
         private readonly InventoryProbe scan = new();
-        private readonly InventoryUse use = new();
+        private InventoryUse use = new();
         private DutyPort? duty;
         internal InventoryView? View { get; private set; }
         internal BozjaLoot.Decision? Plan { get; private set; }
@@ -9675,7 +10862,11 @@ public sealed class BozjaDuo : OmniModuleBase
         internal string Board { get; private set; } = "";
         internal string Heading { get; private set; } = "读取队伍";
         internal bool Active => Busy || step is not (Stage.Off or Stage.Finish or Stage.Halt);
-        private bool Busy => use.Running || scan.Running || jobDeadline!=0 || groundAt!=0;
+        private bool Busy => use.Running || scan.Running || jobDeadline!=0 || groundAt!=0
+#if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
+            || withdrawal!=null
+#endif
+            ;
         private bool observedOnly, openOnly, armed;
         private int limit, reserve;
         private long jobDeadline;
@@ -9745,11 +10936,22 @@ public sealed class BozjaDuo : OmniModuleBase
             var submitted=raw.Trim().ToLowerInvariant();
             var cmd=StandardFarm(submitted);
             if(cmd=="stop"){ Interrupt("停止指令"); return true; }
+#if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
+            if(withdrawal!=null)return false;
+#endif
             if(cmd is not ("debug on" or "debug off" or "status" or "worker on" or "worker off" or "last" or "scan" or "catch" or "damage" or "clear" or "once" or "farm" or "open" or
-                "job 19" or "job 21" or "job 22" or "job 25" or "job 31" or "job 32" or "leave reset" or "ai" or "resume" or "settle" or "dismount" or "diag" or "farm redeem" or "stock" or "party once" or "party farm" or "party farm redeem"))return false;
+                "job 19" or "job 21" or "job 22" or "job 25" or "job 31" or "job 32" or "leave reset" or "ai" or "resume" or "settle" or "dismount" or "diag" or "farm redeem" or "stock" or "review" or "review unpaid" or "party once" or "party farm" or "party farm redeem"))return false;
             var owner=Volatile.Read(ref actor);
             if(owner==0 || cancelled)return false;
-            return Interlocked.CompareExchange(ref pending,new Request(submitted,owner,Now){ForParty=submitted.StartsWith("party ",StringComparison.Ordinal)?Party:default},null)==null;
+            bool keep=cmd=="last" && armed && step==Stage.Exit && me.Has(Signal.ReadyToExit);
+            return Interlocked.CompareExchange(ref pending,new Request(submitted,owner,Now)
+            {
+                ForParty=keep?bound:submitted=="settle" || submitted.StartsWith("party ",StringComparison.Ordinal)?Party:default,
+#if !BOZJA_CHECKS && !BOZJA_HOST_TEST
+                ReviewZone=cmd is "scan" or "review" or "review unpaid" ? Party.Zone : null,
+#endif
+                KeepRound=keep?me.Round:0
+            },null)==null;
         }
         private static string StandardFarm(string cmd)=>cmd switch
         {
@@ -9913,6 +11115,17 @@ public sealed class BozjaDuo : OmniModuleBase
             me.Self=actor;me.Leader=team.Party.Leader;me.Generation=generation;
             me.Role=Selected;me.Step=step;me.Mode=mode;
             me.Job=InventoryPort.Job; me.Zone=DalamudServices.ClientState.TerritoryType;
+            // Only a current, usable job can confirm the queued application.
+            if(step==Stage.Queue && !UsingChannel && (me.Job!=jobAtStart || !InventoryPort.Ready(actor)))me.Job=0;
+#if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
+            // Never stamp a fresh MMF acknowledgement for a stale inventory vote.
+            if(step==Stage.Queue && !UsingChannel && !queued && me.Job!=0 && me.Zone!=Territory &&
+               (bound.IsLeader || !team.Leader.Has(Signal.QueueSent)) && !RefreshSignupDemand(out var shortage))
+            {
+                if(shortage!=null){Halt(shortage);return;}
+                me.Job=0;
+            }
+#endif
             me.Assigned=team.Party.IsLeader && config.For(team.Party)!=Role.None?config.Catcher:0;
             if(Helping)me.Flags|=Signal.Helper;else me.Flags&=~Signal.Helper;
 #if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
@@ -9926,6 +11139,8 @@ public sealed class BozjaDuo : OmniModuleBase
                 p.Sequence==me.Sequence && p.Leader==me.Leader && p.Mode==mode && p.Has(Signal.LastRun)))
                 me.Flags|=Signal.LastRun;
             if(!team.Publish(me,now)){ Board="等待最新队伍状态";return; }
+            if(armed && step is (Stage.Inspect or Stage.Ready) && team.PreparationStopped)
+            {Halt("有队员在本次准备期间停止，未报名");return;}
 #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
             if(mode==Mode.Farm)
                 Eta=timing.Display(team.Rows,now,me.Round,me.Sequence);
@@ -9948,6 +11163,56 @@ public sealed class BozjaDuo : OmniModuleBase
             Stage.Exit=>"退出中",Stage.Outside=>"核对所得",Stage.Finish=>"已完成",Stage.Halt=>"已停止",_=>"待机"
         };
 
+#if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
+        // A live item can invalidate a previous request. It cannot certify the
+        // collection, authorize opening a coffer, or introduce a new request.
+        private bool RefreshSignupDemand(out string? shortage)
+        {
+            shortage=null;
+            // Every participant needs reward space, including helpers and single
+            // runs. Reuse this same live read for the separate collector checks.
+            var live=new InventoryView(actor);
+            try{InventoryPort.Read(live,countsOnly:true);}
+            catch(InvalidOperationException){return false;}
+            me.Free=live.BagFree;
+            int space=FarmTiming.NextSpace(live.BagFree,reserve);
+            if(space<0)
+            {
+                me.Flags|=Signal.LowSpace;
+                shortage=$"报名时背包空 {me.Free} 格，需 {reserve+FarmTiming.RewardSlots} 格，请再腾 {-space} 格后重新开始";
+                return false;
+            }
+            if(mode!=Mode.Farm || Helping || !me.Has(Signal.WantsRun) ||
+                me.Has(RedemptionVote.Offer) || me.Has(RedemptionVote.Funded))return true;
+            if(View is not {} v || Plan is not {} plan || v.Character!=actor || plan.Owner!=actor ||
+               v.TargetJobsMask!=config.TargetJobsFor(actor) || v.TargetJobsMask!=plan.TargetJobsMask)return false;
+            if(live.Job!=v.Job || live.Set!=v.Set)return false;
+
+            Span<int> acquired=stackalloc int[5];
+            acquired.Clear();
+            int wanted=me.WantedBoxes;
+            foreach(var (id,count) in live.Live)
+            {
+                if(count<=0)continue;
+                if(id is >=30137 and <=30141){me.Held|=1<<(int)(id-30137);continue;}
+                if(!BozjaLoot.TargetsGear(v.TargetJobsMask,id))continue;
+                int slot=(int)((id-30142)%5);
+                if((wanted&(1<<slot))!=0 && v.DisplayCount(id)==0 &&
+                   v.CanSwitch(BozjaLoot.Jobs[(id-30142)/5]) && v.FreeArmory(id)>0)++acquired[slot];
+            }
+            for(int i=0;i<acquired.Length;i++)
+                if(acquired[i]>0 && acquired[i]>=plan.Eligible[i])me.Need&=~(1<<(8+i));
+
+            // A remaining eligible job can still use this type of coffer. A
+            // separately confirmed idol deficit can also justify another run.
+            if(me.WantedBoxes!=0 || me.Keep>0 && plan.Idols is int n && n<me.Keep &&
+               (v.ObservedScope || v.CountComplete(BozjaLoot.Idol)) &&
+               live.Bag.GetValueOrDefault(BozjaLoot.Idol)<me.Keep)return true;
+            me.Flags=(me.Flags&~Signal.WantsRun)|Signal.GoalsPending;
+            return true;
+        }
+#endif
+
         private void Dispatch(string cmd)
         {
             var submitted=cmd;
@@ -9959,7 +11224,14 @@ public sealed class BozjaDuo : OmniModuleBase
 #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
             if(cmd=="ai"){AiReport();return;}
 #endif
-            if (cmd is "status" or "diag") {Describe(cmd=="diag");return;}
+            if (cmd is "status" or "diag")
+            {
+#if !BOZJA_CHECKS && !BOZJA_HOST_TEST
+                if(cmd=="status" && !Active && !ReviewRequired)
+                    Message=$"{RoleName(Selected)} · {(Helping?"打工":"收集装备")} · {(Party.HasLeader ? Party.IsLeader?"队长":"队员":"未组队")}";
+#endif
+                Describe(cmd=="diag");return;
+            }
             if(cmd=="last")
             {
                 if(!CanLast){Log("请在本轮报名至分配结束期间选择停刷",true);return;}
@@ -9969,12 +11241,28 @@ public sealed class BozjaDuo : OmniModuleBase
             if(cmd is "worker on" or "worker off")
             {
                 if(!CanHelp || Active && cmd=="worker off"){Log("通关后分配方案已锁定，或正在刷取，不能在此时恢复需求",true);return;}
+#if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
+                if(cmd=="worker on" && !Helping && mode==Mode.Farm && step==Stage.Queue &&
+                    words!=null && !queued && (bound.IsLeader || duty is { AwaitingRegistration:true }) &&
+                    me.Has(Signal.WantsRun) &&
+                    !me.Has(RedemptionVote.Offer) && !me.Has(RedemptionVote.Funded))
+                {
+                    helperOwner=actor;
+                    Halt("本角色已转为打工，原刷取需求作废，请全队重新准备");
+                    return;
+                }
+#endif
                 helperOwner=cmd=="worker on"?actor:0;
                 Publish(Now);Log(Helping?"本角色打工，放弃追忆战的所有装备箱":"本角色按缺件投点",true);return;
             }
 #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
+            if(RequestReview(cmd))return;
             if(ReceiptInFlight || voucher is { Pending:true }){Message="请先核对上一笔兑换，未重新提交";return;}
             if(SettlingRepair){Message="上次自动修理正在收尾，请稍后启动";return;}
+#endif
+#if !BOZJA_CHECKS || BOZJA_HOST_TEST || BZ_BMR_HOST
+            if(SettlingMovement || submitted!="redeem" && cmd is ("resume" or "once" or "farm" or "farm redeem") &&
+                !MovementReady()){Message=MovementNotice;return;}
 #endif
             if(Active || combat.PendingRelease || use.Pending || !use.Restored)
             { Log("仍有任务或操作待核对",true);return; }
@@ -10008,8 +11296,12 @@ public sealed class BozjaDuo : OmniModuleBase
                 groundParty=Party;groundAt=Now;dismountSent=false;
                 Log(Message="正在核对坐骑和落地点",true);return;
             }
+            if(Helping && cmd=="open")
+            {Message="打工时不开装备箱。请先切回收集装备。";return;}
+            if(!Helping && JobPrompt && cmd is ("once" or "farm" or "farm redeem" or "open"))
+            {Message="请先选好要收集的职业。";return;}
             if(Party.Zone==Territory || DService.Instance().DutyState.IsDutyStarted)
-            { Log("请在副本外准备",true);return; }
+            { Log(Message="请在副本外准备",true);return; }
             observedOnly=false;
             openOnly=cmd=="open";
             manualBatch=null;batchHost=null;openingOrigin=null;beforeDuty=null;newlyReceived.Clear();
@@ -10045,6 +11337,12 @@ public sealed class BozjaDuo : OmniModuleBase
             Round.Leave();
             me=new Signal{Sequence=1,Round=Party.IsLeader?Random.Shared.NextInt64(1,long.MaxValue):0};
             BeginScan();
+            // A stop can arrive before the first periodic sample or the leader's round echo.
+            if(armed && !UsingChannel)
+            {
+                team!.BeginPreparation();
+                Publish(Now);
+            }
         }
 
         #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
@@ -10055,8 +11353,7 @@ public sealed class BozjaDuo : OmniModuleBase
         {
             if(missing<=0 || v.TargetJobsMask!=config.TargetJobsFor(actor) || reward.ExchangeCost is not int price || price<=0 ||
                !v.GoalsVerified(EffectiveKeep) || v.Character!=actor ||
-               v.BagCount(BozjaLoot.Idol) is not int have || have!=v.Live.GetValueOrDefault(BozjaLoot.Idol) ||
-               have-EffectiveKeep<price)return false;
+               !v.CarriesIdols(price,EffectiveKeep))return false;
             int absent=0,cost=0;
             for(uint id=30142;id<=30226;id++)
             {
@@ -10121,9 +11418,10 @@ public sealed class BozjaDuo : OmniModuleBase
                 try{InventoryPort.Read(v,countsOnly:true);}
                 catch(InvalidOperationException){Halt("背包空位未就绪");return;}
             }
+            v.SessionStartedUtc=stockSince;
             View=v;
 #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
-            Log($"库存路径 Omni 预排={preplanned!=null} · {v.FieldSummary}");
+            if(DebugOutput.Enabled && v.Host.Length!=0)Log($"库存路径 Omni 预排={preplanned!=null} · {v.FieldSummary} {v.CoverageDebug()}");
 #endif
             v.ObservedScope = observedOnly && v.Host.Length != 0;
             v.TargetJobsMask=config.TargetJobsFor(v.Character);
@@ -10167,15 +11465,16 @@ public sealed class BozjaDuo : OmniModuleBase
             var reward=Rewards.Evaluate(data,EffectiveKeep,
                 v.ObservedScope || v.CountComplete(BozjaLoot.Idol), v.GoalsVerified(EffectiveKeep),
                 allowAssist:mode==Mode.Farm && !Helping);
+            int stale=v.StaleGear(data.TargetJobsMask);
             string planLabel = data.Action==BozjaLoot.Step.Complete && !reward.Complete ?
-                "已查范围内无装备缺件" : data.Action switch
+                (stale>0?"请到「装备 → 仓库」更新旧记录":"所选职业还需核对库存") : data.Action switch
                 {
                     BozjaLoot.Step.Unknown=>"等候核实", BozjaLoot.Step.Open=>"本职业开箱", BozjaLoot.Step.Switch=>"切职业开箱",
                     BozjaLoot.Step.Full=>"背包空间不足", BozjaLoot.Step.Farm=>"可继续补缺", BozjaLoot.Step.Complete=>"已集齐",
                     BozjaLoot.Step.Retrieve=>"仓库中另有装备箱", BozjaLoot.Step.ArmoryFull=>"兵装库已满", _=>"待核职业、主手或已有装备箱"
                 };
-            var facts=$"Omni 持有 {data.Owned} 件，确认缺 {v.StrictMissing} 件，未查全 {data.Unknown} 件，背包空 {v.BagFree} 格，{planLabel}";
-            Log(facts+" · "+reward.Reason+$" 地点完整={v.Complete} 请求已查={observedOnly} 生效={v.ObservedScope} 卡={v.CardUnlocked} 雕像={data.Idols} 箱="+
+            var facts=$"Omni 所选职业 {data.TargetOwned-stale}/{data.TargetTotal} 件，确认缺 {data.Missing} 件，待核 {data.Unknown+stale} 件，背包空 {v.BagFree} 格，{planLabel}";
+            Log(facts+" · "+reward.Reason+$" 地点完整={v.Complete} 请求已查={observedOnly} 生效={v.ObservedScope} 卡={v.CardUnlocked} 背包雕像={v.BagCount(BozjaLoot.Idol)} 箱="+
                 string.Join("/",BozjaLoot.Boxes.Select(x=>v.Bag.GetValueOrDefault(x))),mode==Mode.Off);
             if(mode==Mode.Off && !openOnly)
             {
@@ -10281,6 +11580,7 @@ public sealed class BozjaDuo : OmniModuleBase
             {
             combat.ExternalRotation=ExternalRotation;
             combat.OutputOnly=LocalMovement;
+            if(!MovementReady(ExternalRotation && LocalMovement)){Halt(MovementNotice);return;}
 #endif
             if(!combat.Probe(config.Preset??"",out string why)){Halt(why);return;}
             if(!Nav.IsPluginEnabled(false)){Halt("请先启用 vnavmesh");return;}
@@ -10348,6 +11648,7 @@ public sealed class BozjaDuo : OmniModuleBase
         internal void Halt(string reason)
         {
 #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
+            reviewing=ReviewKind.None;
             panel.Cancel();
             CancelVouchers();
             CancelIdolTravel();
@@ -10356,15 +11657,27 @@ public sealed class BozjaDuo : OmniModuleBase
 #if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_PREFLIGHT
             StockNotice=null;checkingStock=false;
 #endif
+            // A second Stop on an idle client must never withdraw a teammate's new run.
+            bool withdraw=armed && me.Sequence==1 && step is (Stage.Inspect or Stage.Ready);
 #if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
-            StopChannel();
+            withdraw&=words==null;
+            StopChannel(withdraw:!cancelled || stopSource is "停止指令" or "面板停止" or "Omni 中断");
 #endif
+            if(withdraw)me.Flags|=Signal.PreparationCancelled;
+            else me.Flags&=~Signal.PreparationCancelled;
             groundAt=0;cancelled=false;armed=false;mode=Mode.Off;scan.Cancel();use.Cancel();
             Round.Cancel();
             duty?.Stop();duty=null;
             if(!combat.End())reason+="，战斗预设归还待核对";
             if(Round.State==Phase.RouteLost)reason+="，原移动路线待核查";
             Go(Stage.Halt,reason);
+#if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
+            if(withdrawal!=null)
+            {
+                withdrawalReason=reason;
+                Message=reason+"，本地已停止，等待向原小队发送一次停止通知";
+            }
+#endif
             if(team!=null)Publish(Now);
         }
         internal bool SettlingInventory => use.Running
@@ -10413,11 +11726,15 @@ public sealed class BozjaDuo : OmniModuleBase
         {
             var now=Now;
             if(cancelled)Halt(stopSource.Length==0?"已中止":"已中止 · "+stopSource);
+#if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
+            if(withdrawal is {} finalPost){Withdraw(now,finalPost);return;}
+#endif
             var ps=DalamudServices.PlayerState;
             if(!ps.IsLoaded || ps.ContentId==0)
             {
 #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
                 panel.Readable=false;panel.Cancel();
+                if(reviewing!=ReviewKind.None)AbortReview();
 #endif
                 return;
             }
@@ -10426,7 +11743,7 @@ public sealed class BozjaDuo : OmniModuleBase
                 if(actor!=0)
                 {
 #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
-                    DropRepair();RedeemChoice=true;voucherNote="";
+                    DropRepair();ParkReviews();RedeemChoice=true;voucherNote="";
 #endif
                     Shutdown();local=default;View=null;Plan=null;helperOwner=0;
 #if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_PREFLIGHT
@@ -10439,12 +11756,17 @@ public sealed class BozjaDuo : OmniModuleBase
                     me=default;Names.Clear();Board="";armed=false;pendingStart=null;
                     Interlocked.Exchange(ref pending,null);
                 }
+                stockSince=DateTimeOffset.UtcNow;
                 actor=ps.ContentId;nextSample=0;
+#if !BOZJA_CHECKS && !BOZJA_HOST_TEST
+                ResumeReviews();
+#endif
             }
             if(!InventoryPort.Same(actor))
             {
 #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
                 panel.Readable=false;panel.Cancel();
+                if(reviewing!=ReviewKind.None)AbortReview();
                 InvalidateRepair();
 #endif
                 return;
@@ -10469,15 +11791,26 @@ public sealed class BozjaDuo : OmniModuleBase
             if(Interlocked.Exchange(ref pending,null) is { } request)
             {
 #if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
-                if(request.Command.StartsWith("party ",StringComparison.Ordinal) &&
+                if((request.Command=="settle" || request.Command.StartsWith("party ",StringComparison.Ordinal)) &&
                     (!SameChannelRoster(request.ForParty,Game.Party()) || cancelled))
                 {Message="队伍已变化，请重新开始";return;}
 #endif
-                if(request.Character==actor && now-request.Queued is >=0 and <=3000)
+                // Preserve only this already-settled round's request to keep boxes
+                // across a loading screen. Normal actions still expire after 3 s.
+                bool keep=request.Command=="last" && request.KeepRound>0 && request.KeepRound==me.Round &&
+                    armed && step==Stage.Exit && now<deadline && me.Has(Signal.ReadyToExit) &&
+                    request.ForParty.SameParty(bound) && request.ForParty.Leader==bound.Leader;
+#if !BOZJA_CHECKS && !BOZJA_HOST_TEST
+                if(request.ReviewZone is uint origin && origin!=DalamudServices.ClientState.TerritoryType)
+                {Message="区域已变化，请重新检查。";return;}
+#endif
+                if(request.Character==actor && now>=request.Queued &&
+                    (request.KeepRound>0 ? keep : now-request.Queued<=3000))
                     Dispatch(request.Command);
                 else Log("角色已改变或命令已超时，请重新确认",true);
             }
 #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
+            if(reviewing!=ReviewKind.None){TickReview();return;}
             Preview(trip==null && !redeemStarting && !redeemArrived);
             if(trip!=null){AdvanceIdolTravel();return;}
             if(ReceiptInFlight || redeemStarting || redeemArrived){AdvanceVouchers();return;}
@@ -10536,6 +11869,15 @@ public sealed class BozjaDuo : OmniModuleBase
                 return;
             }
             if(!Active)return;
+#if !BOZJA_CHECKS && !BOZJA_HOST_TEST
+            // A temporary settlement owns its scan. FinishScan would prepare a fresh queue.
+            if(armed && step==Stage.Inspect && me.Has(SettleInvite))
+            {
+                if(now>=deadline){Halt("同机分配确认超时，请手动分配");return;}
+                if(scan.Running || now>=nextPoll){nextPoll=now+175;WaitForSettle(now);}
+                return;
+            }
+#endif
             if(deadline>0 && now>=deadline){Halt("阶段超时，已停止 · "+Message);return;}
             if(scan.Running)
             {
@@ -10543,13 +11885,6 @@ public sealed class BozjaDuo : OmniModuleBase
                 if(!scan.Running)FinishScan();
                 return;
             }
-#if !BOZJA_CHECKS && !BOZJA_HOST_TEST
-            if(armed && step==Stage.Inspect && me.Has(SettleInvite))
-            {
-                if(now>=nextPoll){nextPoll=now+175;WaitForSettle(now);}
-                return;
-            }
-#endif
             if(armed)TickRun(now);
         }
     }
@@ -10558,8 +11893,9 @@ public sealed class BozjaDuo : OmniModuleBase
     private sealed partial class Session
     {
         // Transient consent only. Never set InventoryKnown from a four-bag read.
-        private const int SettleInvite = 1 << 11, SettleAck = 1 << 12;
+        private const int SettleInvite = Signal.SettleInvite, SettleAck = 1 << 12;
         private const int BoxBits = 31;
+        private int settleTargets;
         private static string BoxCounts(int mask) =>
             string.Join("/", Enumerable.Range(0, 5).Select(i => (mask >> i) & 1));
 
@@ -10575,15 +11911,13 @@ public sealed class BozjaDuo : OmniModuleBase
             held = 0;
             var sample = new InventoryView(actor);
             try { InventoryPort.Read(sample, countsOnly: true); }
-            catch (InvalidOperationException e) { Halt("请等背包稳定后重新确认 · " + e.Message); return null; }
+            catch (InvalidOperationException e) { Halt("背包未就绪，请手动分配 · " + e.Message); return null; }
             for (int i = 0; i < BozjaLoot.Boxes.Length; ++i)
             {
                 int count = sample.Bag.GetValueOrDefault(BozjaLoot.Boxes[i]);
-                if (count is < 0 or > 1) { Halt("唯一装备箱数量异常，请手动核对"); return null; }
+                if (count is < 0 or > 1) { Halt("唯一装备箱数量异常，请手动分配"); return null; }
                 held |= count << i;
             }
-            if (sample.BagFree < reserve + 5 - BitOperations.PopCount((uint)held))
-            { Halt("请为尚未持有的五种装备箱留足空位"); return null; }
             return sample;
         }
 
@@ -10591,11 +11925,14 @@ public sealed class BozjaDuo : OmniModuleBase
         // command is consent to settle. Work begins only after the second shared barrier.
         private void BeginSettle()
         {
+            if (config.ViaParty(actor) || UsingChannel)
+            { Log(Message = "通关后临时分配仅限同一台电脑。不同电脑请手动分配。", true); return; }
             if (!AtClearedDuty(Party) || team == null || combat.Running || Round.Active)
-            { Log("仅限本人在已通关的博兹雅堡垒追忆战中，结束战斗后确认分配", true); return; }
+            { Log(Message = "请在博兹雅堡垒追忆战通关且战斗结束后确认分配", true); return; }
             reserve = Math.Clamp(config.Reserve, 0, 100);
-            if(!Helping && BozjaLoot.Restricted(config.TargetJobsFor(actor)))
-            {Log("临时接管仅能读取背包，无法核对所选职业缺件，请手动分配",true);return;}
+            settleTargets = config.TargetJobsFor(actor);
+            if (!Helping && (JobPrompt || !BozjaLoot.ValidTargets(settleTargets)))
+            { Log(Message = "目标职业未确认，请手动分配", true); return; }
             var view = ReadSettleBags(out int held);
             if (view == null) return;
             bound = Party;
@@ -10619,16 +11956,47 @@ public sealed class BozjaDuo : OmniModuleBase
             };
             me.Keep=Math.Clamp(EffectiveKeep,0,999);
             me.ObserveIdols(view.Bag.GetValueOrDefault(BozjaLoot.Idol),true);
-            Go(Stage.Inspect, $"本端已确认，头身手腿脚 {BoxCounts(held)}，空位 {view.BagFree}。等待全员确认分配", 60_000);
+            Go(Stage.Inspect, $"头身手腿脚 {BoxCounts(held)}，空位 {view.BagFree}。等待同机全员确认分配", 60_000);
             Publish(Now);
+        }
+
+        private bool AcceptSettleScan()
+        {
+            if (scan.Result is not { } v || v.Character != actor || v.Job != jobAtStart ||
+                v.Host.Length == 0 || v.ObservedScope || v.BagFree != me.Free)
+            { Halt("本角色的 Omni 库存未核实，请手动分配。"+scan.Error); return false; }
+            v.SessionStartedUtc=stockSince;
+            v.TargetJobsMask = settleTargets;
+            int? Count(uint id)
+            {
+                int? total = v.Total(id);
+                return id is >=30142 and <=30226 && total == 0 && !v.ProvenAbsent(id) ? null : total;
+            }
+            var data = BozjaLoot.Plan(actor, v.Job, Count, v.BagCount, v.CanSwitch,
+                v.BagFree, reserve, v.FreeArmory, _ => false, targetJobsMask: settleTargets);
+            if (data.Unknown != 0 || data.Action == BozjaLoot.Step.Unknown || data.Held != me.Held)
+            { Halt("目标装备或装备箱未核实，请手动分配"); return false; }
+            int need = 0;
+            for (int i = 0; i < BozjaLoot.Boxes.Length; ++i)
+                if (data.Need[i] > 0) need |= 1 << i;
+            int wanted = BitOperations.PopCount((uint)(need & ~me.Held));
+            if (wanted > 0 && me.Free < reserve + wanted)
+            { Halt($"本轮需为缺少的装备箱留出 {wanted} 格，另预留 {reserve} 格，请手动分配"); return false; }
+            View = v;
+            Plan = data;
+            me.Missing = data.Missing;
+            me.Need = need;
+            me.Flags |= Signal.InventoryKnown;
+            return true;
         }
 
         private void WaitForSettle(long now)
         {
             var current = Game.Party();
             if (!AtClearedDuty(current) || !bound.SameParty(current) || current.Leader != bound.Leader ||
-                jobAtStart != InventoryPort.Job)
-            { Halt("通关状态、角色、职业或队伍已变化"); return; }
+                jobAtStart != InventoryPort.Job || config.ViaParty(actor) || UsingChannel ||
+                !Helping && (JobPrompt || config.TargetJobsFor(actor) != settleTargets))
+            { Halt("通关状态、角色、目标职业或同机队伍已变化，请手动分配"); return; }
             if (team is not { Complete: true } group)
             { readyAt = 0; return; }
             var leader = group.Leader;
@@ -10649,19 +12017,35 @@ public sealed class BozjaDuo : OmniModuleBase
                     peer.Mode != Mode.Once || peer.Zone != Territory || peer.Job == 0 ||
                     peer.Sequence != me.Sequence || peer.Round != me.Round ||
                     peer.Step is not (Stage.Inspect or Stage.Won) || !peer.Has(SettleInvite) ||
+                    peer.Has(SettleAck) && !peer.Has(Signal.Helper) && !peer.Has(Signal.InventoryKnown) ||
                     (peer.Held & ~BoxBits) != 0 || peer.Free is < 0 or > 140)
                 {
                     readyAt = 0;
-                    if (me.Has(SettleAck) && peer.Current(now) && now - peer.Stamp <= 1200)
-                        Halt("已确认队员退出或状态变化");
+                    if (epochs.Length > 0 && peer.Current(now) && now - peer.Stamp <= 1200)
+                        Halt("已确认队员退出或状态变化，请手动分配");
                     return;
                 }
                 if (epochs.Length > 0 && (epochs.Length != group.Rows.Length || epochs[i] != peer.Generation))
-                { Halt("确认期间队员重载"); return; }
+                { Halt("确认期间队员重载，请手动分配"); return; }
             }
             if (!me.Has(SettleAck))
             {
-                epochs = group.Rows.Select(x => x.Generation).ToArray();
+                if (epochs.Length == 0)
+                {
+                    epochs = group.Rows.Select(x => x.Generation).ToArray();
+                    if (!Helping)
+                    {
+                        Message = "正在核对本角色的 Omni 库存和目标职业";
+                        scan.Begin(actor);
+                    }
+                }
+                if (!Helping)
+                {
+                    scan.Tick();
+                    if (scan.Running || !AcceptSettleScan()) return;
+                }
+                Message = Helping ? "本角色打工，全部放弃，等待同机队员核对" :
+                    $"需投点的部位（头身手腿脚）{BoxCounts(me.WantedBoxes)}，等待同机队员核对";
                 me.Flags |= SettleAck;
                 Log("全员确认通关，头身手腿脚与空位 " + string.Join("，", group.Rows.Select(x =>
                     $"{NameOf(x.Self)} {BoxCounts(x.Held)} 空{x.Free}")), true);
@@ -10673,8 +12057,9 @@ public sealed class BozjaDuo : OmniModuleBase
             if (now - readyAt < 400) return;
             var fresh = ReadSettleBags(out int checkHeld);
             if (fresh == null) return;
-            if (checkHeld != me.Held || fresh.BagFree != me.Free || fresh.Job != jobAtStart)
-            { Halt("确认期间背包或职业已变化，请重新确认"); return; }
+            if (checkHeld != me.Held || fresh.BagFree != me.Free || fresh.Job != jobAtStart ||
+                !Helping && !SettleInventoryMatches(fresh))
+            { Halt("确认期间装备、背包或职业已变化，请手动分配"); return; }
             beforeDuty = fresh;
             me.ObserveIdols(fresh.Bag.GetValueOrDefault(BozjaLoot.Idol),true);
             duty = new DutyPort(actor, bound.Leader, group.Ids);
@@ -10684,6 +12069,17 @@ public sealed class BozjaDuo : OmniModuleBase
             boxes=new();lastReady=0;
             Go(Stage.Won, "已确认本轮通关，仅分配并退出，保留背包中的装备箱", 300_000);
             Publish(now);
+        }
+
+        private bool SettleInventoryMatches(InventoryView live)
+        {
+            if (config.ViaParty(actor) || UsingChannel || JobPrompt || !me.Has(Signal.InventoryKnown) ||
+                View is not { } v || v.Character != actor || live.Character != actor || live.Job != jobAtStart ||
+                v.TargetJobsMask != config.TargetJobsFor(actor)) return false;
+            for (uint id = 30142; id <= 30226; ++id)
+                if (BozjaLoot.TargetsGear(v.TargetJobsMask, id) &&
+                    live.Live.GetValueOrDefault(id) != v.Live.GetValueOrDefault(id)) return false;
+            return true;
         }
     }
 #endif
@@ -10720,10 +12116,35 @@ public sealed class BozjaDuo : OmniModuleBase
 #else
             false;
 #endif
+        private uint[] jobsWhenReady=[];
         private void PrepareDuty(Team t)
         {
             jobAtStart=InventoryPort.Job;
+            jobsWhenReady=bound.IsLeader?ReadPartyJobs(bound):[];
             duty=new DutyPort(actor,bound.Leader,t.Ids);
+        }
+
+        // A channel receipt is not permission to queue for a different roster.
+        // Current public party data can veto the action but is not an online indicator.
+        private static uint[] ReadPartyJobs(Roster party)
+        {
+            if(!party.HasLeader)return [];
+            var list=new uint[party.Count];
+            for(int i=0;i<list.Length;i++)
+            {
+                if(Game.PartyMember(party[i]) is not { Job:>0 } member)return [];
+                list[i]=member.Job;
+            }
+            return list;
+        }
+        private static bool PartyJobsMatch(Roster party,uint[] original)
+        {
+            if(!party.HasLeader || original.Length!=party.Count)return false;
+            for(int i=0;i<original.Length;i++)
+                if(Game.PartyMember(party[i]) is not { Job:>0 } member || member.Job!=original[i])return false;
+            var now=Game.Party();
+            return now.HasLeader && now.Self==party.Self && now.Leader==party.Leader &&
+                   now.Zone==party.Zone && now.SameParty(party);
         }
 
         private void Ready(long now)
@@ -10771,8 +12192,9 @@ public sealed class BozjaDuo : OmniModuleBase
                     (s.Missing==0 && s.Has(Signal.GoalsDone) || s.Missing>0 &&
                      (s.Has(RedemptionVote.Offer) || s.Has(RedemptionVote.Funded)))))
                 {
-                    Finish(t.Rows.Any(s=>!s.Has(Signal.Helper) && s.Has(RedemptionVote.Funded))
-                        ? "全队雕像已够。有人没选「使用雕像补齐缺的装备」，已停刷，未兑换。"
+                    Finish(me.Has(RedemptionVote.Funded) && redeemThisRun ? voucherNote :
+                        t.Rows.Any(s=>!s.Has(Signal.Helper) && s.Has(RedemptionVote.Funded))
+                        ? "全队雕像已够。有队员未选择兑换或需要核对兑换条件，本次未兑换。"
                         : "收集目标已完成");
                     return;
                 }
@@ -10961,6 +12383,9 @@ public sealed class BozjaDuo : OmniModuleBase
             if (zone != 0 && zone != Territory) standAsked = 0;
             InvalidateRepair();
             panel.Readable=false;panel.Cancel();
+            if(Volatile.Read(ref pending) is { ReviewZone:not null } old)
+                Interlocked.CompareExchange(ref pending,null,old);
+            if(reviewing!=ReviewKind.None)AbortReview();
 #endif
             if(zone==Territory && armed)
             {
@@ -10982,6 +12407,17 @@ public sealed class BozjaDuo : OmniModuleBase
             }
             var zone=DalamudServices.ClientState.TerritoryType;
             var currentJob=InventoryPort.Job;
+#if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
+            if(step==Stage.Queue && words is {} signup && !queued && zone!=Territory &&
+               now>=nextPoll && (!signup.SentTicket || duty is { AwaitingRegistration:true }))
+            {
+                bool wanted=me.Has(Signal.WantsRun);
+                string? shortage=null;
+                if(currentJob==0 || !InventoryPort.Ready(actor) || !RefreshSignupDemand(out shortage) ||
+                   wanted && !me.Has(Signal.WantsRun) && !signup.WithdrawDemand())
+                {Halt(shortage??"报名资格或背包需求已变化，请核对后重新准备");return;}
+            }
+#endif
 #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
             if(currentJob==0 && now<deadline && step is (Stage.Won or Stage.Loot))return;
 #endif
@@ -11003,9 +12439,20 @@ public sealed class BozjaDuo : OmniModuleBase
 #endif
             if(!UsingChannel && step is (Stage.Queue or Stage.Won or Stage.Loot))
             {
+                // A peer may have stopped or changed to helper after our last periodic
+                // sample. Read the map again on the frame that can send a request.
+                if(step==Stage.Queue && now>=nextPoll)
+                {
+                    Publish(now);
+                    if(step!=Stage.Queue)return;
+                }
                 if(!Consensus(now))
                 {
+                    if(step==Stage.Queue)readyAt=0;
                     if(step==Stage.Loot){boxes.Withdraw(ref me);lastReady=0;}
+                    if(step==Stage.Queue && t.Rows.Any(x=>x.Step==Stage.Finish && x.Round==me.Round &&
+                        x.Sequence==me.Sequence && x.LastSettled==me.LastSettled))
+                    {Finish("队伍已结束刷取，未继续报名");return;}
                     if(t.Rows.Any(x=>x.Self!=0 && x.Step==Stage.Halt)){Halt("有队员已停止");return;}
                     if(noPeerSince==0)noPeerSince=now;
                     if(now-noPeerSince>(step==Stage.Queue ? 60_000 : 8_000))
@@ -11019,17 +12466,57 @@ public sealed class BozjaDuo : OmniModuleBase
                 if(now<nextPoll)return;
                 nextPoll=now+180;
 #if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
-                if(words is { } check && !check.CheckIn)
+                if(words is { } check)
                 {
-                    Message="等待队员确认参加";
-                    if(!bound.IsLeader)Post(check,"应",now);
-                    return;
+                    if(!check.CheckIn)
+                    {
+                        Message="等待队员确认参加";
+                        if(!bound.IsLeader && InventoryPort.Ready(actor))
+                        {
+                            if(check.Missing(check.Determined?check.Confirmation:"定",now))
+                                MissingReply(check,now,"本轮参加确认不全，未报名");
+                            else Post(check,!check.Answered?"应":check.Determined?check.Confirmation:"定",now);
+                        }
+                        return;
+                    }
+                    if(!bound.IsLeader && !check.SentTicket)
+                    {
+                        if(!check.TicketTime(now))return;
+                        if(!InventoryPort.Ready(actor) || !InventoryPort.Same(actor) || cancelled ||
+                           InventoryPort.Job!=jobAtStart || !bound.SameParty(Game.Party()))
+                        {Halt("当前未就绪，未确认报名");return;}
+                        Post(check,"票",now);
+                        if(!check.SentTicket)return;
+                    }
+                    if(bound.IsLeader && !queued && !check.CanRegister(now))
+                    {
+                        if(check.Failed)Halt(check.Error);
+                        return;
+                    }
+                    if(bound.IsLeader && !queued && (!PollChannel(now,finalRead:true) || cancelled))return;
                 }
 #endif
-                if(!UsingChannel && bound.IsLeader && !queued && t.Rows.Any(x=>x.Step!=Stage.Queue || now-x.Stamp>1200))
-                { Message="等待所有队员进入确认阶段";return; }
+                if(!UsingChannel && t.Rows.Any(x=>now-x.Stamp>1200))
+                {readyAt=0;Message="等待全员刷新报名状态";return;}
+                if(!UsingChannel && bound.IsLeader && !queued)
+                {
+                    if(!Team.CanQueue(bound,t.Rows,now,me.Round,mode,(int)me.Sequence,out var why,submitting:true))
+                    {
+                        readyAt=0;
+                        if(why=="全队已无可刷取的缺件"){Finish(why);Publish(now);}
+                        else Message="等待所有队员进入确认阶段";
+                        return;
+                    }
+                    // Require one fresh acknowledgement per member after the entire
+                    // team entered Queue, including after temporarily losing a peer.
+                    if(readyAt==0 || now-readyAt>1200){readyAt=now;return;}
+                    if(t.Rows.Any(x=>x.Stamp<=readyAt))return;
+                }
                 if(!UsingChannel && !bound.IsLeader && !t.Leader.Has(Signal.QueueSent))
                 { Message="等待队长本轮报名回执";return; }
+                if(bound.IsLeader && !queued && !PartyJobsMatch(bound,jobsWhenReady))
+                {Halt("队员职业有变或队伍信息未就绪，未报名");return;}
+                if(cancelled)return;
                 var op=bound.IsLeader && !queued?duty.Queue():duty.Accept();
                 if(bound.IsLeader && !queued && op is DutyStep.Sent or DutyStep.Observed)
                 {
@@ -11114,6 +12601,37 @@ public sealed class BozjaDuo : OmniModuleBase
                 // SwitchToFollow may have cleared our preset before the next verification.
                 if(aiLocal && aiStage>=2 && !CheckLocalMovement(now))return;
 #endif
+                if(combat.AwaitingRaise)
+                {
+                    var fresh=Game.Sample(Phase.Waiting);
+                    if(!fresh.Ready || !fresh.Alive || !fresh.Combat || !fresh.Party.HasLeader ||
+                       fresh.Position==default || !float.IsFinite(fresh.Position.LengthSquared()) ||
+                       !DService.Instance().DutyState.IsDutyStarted || OmenTools.OmenService.GameState.IsDutyCompleted)return;
+                    if(fresh.Party.Zone!=Territory || !bound.SameParty(fresh.Party) || bound.Leader!=fresh.Party.Leader)
+                    {Halt("复起时队伍或队长已变化");return;}
+#if !BOZJA_CHECKS || BOZJA_HOST_TEST
+                    // aiPort watches the provider continuously, including while
+                    // the combat preset is released for a dead player.
+                    if(!aiWatch || aiPort.Changed || aiOwner!=actor || aiRestoring)
+                    {Halt("复起时走位或战斗插件已变化");return;}
+#endif
+                    if(!Round.ResolveRouteAfterDeath(fresh.Clash))
+                    {
+                        if(armed && !cancelled && step==Stage.Fight)
+                            Message="已复起，等待确认导航空闲，暂不恢复战斗";
+                        return;
+                    }
+                    if(!armed || cancelled || step!=Stage.Fight)return;
+                    if(!combat.ResumeAfterDeath(Selected,now))
+                    {
+                        if(combat.Failed)Halt(combat.Status);
+                        return;
+                    }
+                    Round.ResumeAfterDeath(now,fresh.Clash);
+#if !BOZJA_CHECKS && !BOZJA_HOST_TEST
+                    ResetArena();ResetShock();
+#endif
+                }
                 combat.Tick();
                 if(lastCombat!=combat.Status)
                 {
@@ -11232,6 +12750,10 @@ public sealed class BozjaDuo : OmniModuleBase
                     var live=new InventoryView(actor);
                     try { InventoryPort.Read(live,countsOnly:true); }
                     catch(InvalidOperationException){ Message="等待背包结算";return; }
+#if !BOZJA_CHECKS && !BOZJA_HOST_TEST
+                    if(me.Has(SettleInvite) && !SettleInventoryMatches(live))
+                    {Halt("投点前装备或收集目标已变化，请手动分配");return;}
+#endif
                     if(live.Bag.GetValueOrDefault(x.ItemId)>0)wanted=false;
 #if !BOZJA_CHECKS || BOZJA_BALANCE
                     if(wanted && !UsingChannel)
@@ -11321,6 +12843,9 @@ public sealed class BozjaDuo : OmniModuleBase
                 if(!early)Halt("出本后队伍已变化");
                 return;
             }
+#if (!BOZJA_CHECKS && !BOZJA_HOST_TEST) || BZ_CHANNEL
+            if(words is {} returning && !ReturnChannel(returning,now))return;
+#endif
             if(!UsingChannel)
             {
             if(!group.Complete || epochs.Length!=group.Rows.Length)return;
@@ -11375,6 +12900,12 @@ public sealed class BozjaDuo : OmniModuleBase
             "catch" or "damage" or "clear" or "worker on" or "worker off" or "once" or "farm" or "open")
             && owner.Command(action);
     }
+#if !BOZJA_CHECKS || BOZJA_HOST_TEST || BZ_BMR_HOST
+    private Session.MovementReview? movementNotice;
+#endif
+#if !BOZJA_CHECKS && !BOZJA_HOST_TEST
+    private string repairNotice="";
+#endif
     protected override bool OnInterruptAutomation()=>session?.Interrupt("Omni 中断")??false;
     protected override void OnStart(FeatureLifetime activation)
     {
@@ -11384,6 +12915,12 @@ public sealed class BozjaDuo : OmniModuleBase
 #endif
         config.MigrateReserve();
         var s=session=new Session(config);
+#if !BOZJA_CHECKS && !BOZJA_HOST_TEST
+        s.InheritRepairNotice(repairNotice);
+#endif
+#if !BOZJA_CHECKS || BOZJA_HOST_TEST || BZ_BMR_HOST
+        s.InheritMovementNotice(movementNotice);
+#endif
         var duty=DService.Instance().DutyState;
         var client=DalamudServices.ClientState;
         var framework=DalamudServices.Framework;
@@ -11415,10 +12952,13 @@ public sealed class BozjaDuo : OmniModuleBase
         int reset=0;
         void LoggedOut(int type,int code)
         {
-            if(activation.IsStopping)return;
+#if !BOZJA_CHECKS || BOZJA_HOST_TEST || BZ_BMR_HOST
+            s.RevokeMovementLogin();
+#endif
 #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
             s.RevokeRepairLogin();
 #endif
+            if(activation.IsStopping)return;
             s.Interrupt("角色登出");
             Interlocked.Exchange(ref reset,1);
         }
@@ -11426,24 +12966,53 @@ public sealed class BozjaDuo : OmniModuleBase
         void Update(IFramework _)
         {
             if(activation.IsStopping)return;
+#if !BOZJA_CHECKS || BOZJA_HOST_TEST || BZ_BMR_HOST
+            if(s.MovementOwnerChanged)LoggedOut(0,0);
+#endif
             if(Interlocked.Exchange(ref reset,0)!=0)
             {
                 try
                 {
 #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
                     s.DropRepair();
+                    s.ParkReviews();
 #endif
                     s.Shutdown();s.SettleMovement(true);
                 }
                 catch(Exception ex){DebugOutput.Warn(ex,"[BozjaDuo] 登出清理待核对");}
+#if !BOZJA_CHECKS || BOZJA_HOST_TEST || BZ_BMR_HOST
+                s.AbandonMovement();
+                movementNotice=s.ExportMovementReview();
+#endif
+#if !BOZJA_CHECKS && !BOZJA_HOST_TEST
+                var previousSession=s;
+                repairNotice=s.RepairReturnNotice;
+#endif
                 s=session=new Session(config);
+#if !BOZJA_CHECKS && !BOZJA_HOST_TEST
+                s.ShareReviewsFrom(previousSession);
+                s.InheritRepairNotice(repairNotice);
+#endif
+#if !BOZJA_CHECKS || BOZJA_HOST_TEST || BZ_BMR_HOST
+                s.InheritMovementNotice(movementNotice);
+#endif
                 return;
             }
-            if(!client.IsLoggedIn)return;
+            if(!client.IsLoggedIn)
+            {
+#if !BOZJA_CHECKS || BOZJA_HOST_TEST || BZ_BMR_HOST
+                if(s.WatchingMovement
+#if !BOZJA_CHECKS && !BOZJA_HOST_TEST
+                    || s.HasRepairLease
+#endif
+                    )LoggedOut(0,0);
+#endif
+                return;
+            }
             try{s.Update();s.SettleMovement();}
             catch(Exception ex){HandleException(ex);}
         }
-        bool closed=false;
+        bool closed=false,watchLogout=false;
         void Close(){ if(!closed){closed=true;s.Shutdown(drainInventory:true);s.SettleMovement(true);} }
         async ValueTask Settle()
         {
@@ -11457,16 +13026,22 @@ public sealed class BozjaDuo : OmniModuleBase
             {
                 if (!Available()) return;
                 if (!closed) Close();
+#if !BOZJA_CHECKS || BOZJA_HOST_TEST || BZ_BMR_HOST
+                else if (s.SettlingMovement) s.SettleMovement(true);
+#endif
                 if (s.SettlingInventory) s.SettleInventory();
 #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
-                if (s.SettlingRepair) s.PollRepair();
+                if (s.DrainingRepair) s.PollRepair();
 #endif
             }
             try
             {
                 while (Available() && (!closed || s.SettlingInventory
+#if !BOZJA_CHECKS || BOZJA_HOST_TEST || BZ_BMR_HOST
+                    || s.SettlingMovement
+#endif
 #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
-                    || s.SettlingRepair
+                    || s.DrainingRepair
 #endif
                     ))
                     await framework.RunOnTick(Tick,TimeSpan.Zero,1,token).WaitAsync(token).ConfigureAwait(false);
@@ -11474,6 +13049,14 @@ public sealed class BozjaDuo : OmniModuleBase
             catch (OperationCanceledException) when (!Available()) { }
             finally
             {
+                if(watchLogout)client.Logout-=LoggedOut;
+#if !BOZJA_CHECKS || BOZJA_HOST_TEST || BZ_BMR_HOST
+                s.AbandonMovement();
+                movementNotice=s.ExportMovementReview();
+#endif
+#if !BOZJA_CHECKS && !BOZJA_HOST_TEST
+                repairNotice=s.RepairReturnNotice;
+#endif
                 s.ReportInventory();
 #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
                 s.ReportRepair();
@@ -11484,7 +13067,15 @@ public sealed class BozjaDuo : OmniModuleBase
         {
             framework.Update-=Update;
             client.TerritoryChanged-=Changed;
-            client.Logout-=LoggedOut;
+#if !BOZJA_CHECKS || BOZJA_HOST_TEST || BZ_BMR_HOST
+            // Keep only login revocation alive during asynchronous BMR cleanup.
+            watchLogout=s.WatchingMovement;
+#endif
+#if !BOZJA_CHECKS && !BOZJA_HOST_TEST
+            // An in-flight enable can still require a return during drain.
+            watchLogout|=s.HasRepairLease;
+#endif
+            if(!watchLogout)client.Logout-=LoggedOut;
             duty.DutyStarted-=Start;
             duty.DutyRecommenced-=Restart;
             duty.DutyWiped-=Wipe;
@@ -11512,14 +13103,170 @@ public sealed class BozjaDuo : OmniModuleBase
         private bool temporaryShow, temporaryActions, temporaryMovement;
         private bool aiLocal, aiSuspended, aiRestoring;
         private bool aiExternal,aiStandalone;
+        private volatile bool movementRevoked;
+        private bool? restoreAi;
+        private bool restoreSent,forwardSeen;
+        private int restoreAttempts,settingAttempts;
+        private long restoreDeadline,restoreNext;
+        private string? restoreIssue;
+        // Only immutable recovery facts cross activations. Neither a provider nor
+        // authority to send a command is carried to another login.
+        internal sealed record MovementReview(ulong Owner,string Issue,bool? Show=null,bool? Actions=null,
+            bool? Movement=null,bool? Ai=null,bool CheckPreset=false,string? Preset=null,bool Hidden=false);
+        private sealed record MovementCheck(MovementReview Review,long Queued);
+        private volatile MovementReview? movementReview;
+        private MovementCheck? movementCheck;
+        private volatile string reviewHint="";
+        private long aiVerifiedUntil,providerSampleAt;
+        private volatile bool noProvider;
+        private bool aiReturned;
+        internal bool WatchingMovement=>aiWatch;
+        internal bool MovementOwnerChanged=>aiWatch && DalamudServices.PlayerState.IsLoaded &&
+            DalamudServices.PlayerState.ContentId!=0 && DalamudServices.PlayerState.ContentId!=aiOwner;
+        internal bool SettlingMovement=>aiWatch && aiRestoring;
+        internal bool MovementBlocksStart=>SettlingMovement || !aiWatch &&
+            (combat.PendingRelease || movementReview!=null && !(noProvider && WantsStandalone));
+        internal string MovementNotice=>SettlingMovement?"正在核对 BMR 走位、输出预设和原设置。":
+            movementReview is {} pendingReview ?
+                pendingReview.Owner!=actor?"上个角色的 BMR 设置待核对。请切回原角色手动恢复。":
+                reviewHint.Length!=0?reviewHint:"请手动恢复 BMR 的"+pendingReview.Issue+"，再点核对。":
+            !aiWatch && combat.PendingRelease?"请核对 BMR 战斗预设和默认预设可见性。":"";
+        internal void InheritMovementNotice(MovementReview? prior)=>movementReview=prior;
+        internal MovementReview? ExportMovementReview()
+        {
+            CaptureMovementRelease();
+            return movementReview;
+        }
+        internal bool CanDismissMovementNotice=>movementReview is {} review && !movementRevoked &&
+            review.Owner==Volatile.Read(ref actor) && !aiWatch && !combat.Running &&
+            Volatile.Read(ref movementCheck)==null;
+        internal void DismissMovementNotice()
+        {
+            // The settings callback only queues a request. No game or BMR access here.
+            if(movementReview is {} review && CanDismissMovementNotice)
+                Interlocked.CompareExchange(ref movementCheck,new MovementCheck(review,Now),null);
+        }
+        private void CaptureMovementRelease()
+        {
+            if(aiWatch || combat.DetachMovementRelease() is not {} release)return;
+            var review=movementReview??new MovementReview(release.Owner,"战斗预设或默认预设可见性");
+            movementReview=review with { CheckPreset=release.CheckPreset || review.CheckPreset,
+                Preset=release.CheckPreset?release.Preset:review.Preset,Hidden=release.Hidden || review.Hidden };
+        }
+        private bool ReviewOwner(ulong owner)=>!movementRevoked && !aiWatch && owner!=0 && actor==owner &&
+            !combat.Running && !DalamudServices.IsUnloading && !DalamudServices.Framework.IsFrameworkUnloading &&
+            DalamudServices.ClientState.IsLoggedIn && InventoryPort.Same(owner);
+        private void PollMovementReview()
+        {
+            CaptureMovementRelease();
+            var req=Interlocked.Exchange(ref movementCheck,null);
+            if(movementReview is not {} review)return;
+            if(Now>=providerSampleAt)
+            {
+                providerSampleAt=Now+500;
+                noProvider=WithoutProvider();
+            }
+            try
+            {
+                if(aiVerifiedUntil!=0)
+                {
+                    // Invalidate the short-lived proof if the visible state, provider
+                    // or login changes between the two confirmations.
+                    if(Now>aiVerifiedUntil || !ReviewOwner(review.Owner) || !aiPort.ExclusiveProvider() ||
+                        ReadAiIndicator(AiDisplay()) is bool observed && observed!=review.Ai)
+                    {
+                        aiVerifiedUntil=0;
+                        reviewHint="请重新显示 BMR 状态栏并核对 AI。";
+                    }
+                }
+                if(req==null || !ReferenceEquals(review,req.Review) || Now-req.Queued is <0 or >3000 ||
+                    !ReviewOwner(review.Owner))return;
+                reviewHint="请确认原角色已登录，且只加载了一个 BossModReborn。";
+                if(!aiPort.ExclusiveProvider())return;
+                static string Toggle(bool value)=>value?"开启":"关闭";
+                if(review.Movement is bool move && AiSetting("ForbidMovement")!=move)
+                {reviewHint="请在 BMR "+Toggle(move)+"“禁止移动”，再核对。";return;}
+                if(review.Actions is bool actions && AiSetting("ForbidActions")!=actions)
+                {reviewHint="请在 BMR "+Toggle(actions)+"“禁止动作”，再核对。";return;}
+                if((review.CheckPreset || review.Hidden) &&
+                    !combat.ReadReleasedOutput(review.Owner,review.CheckPreset,review.Preset,review.Hidden))
+                {
+                    reviewHint="请在 BMR "+(review.CheckPreset?(review.Preset==null?"停用临时预设":"选回原预设“"+review.Preset+"”"):"")+
+                        (review.CheckPreset && review.Hidden?"，并":"")+(review.Hidden?"隐藏默认预设":"")+"，再核对。";
+                    return;
+                }
+                if(!ReviewOwner(review.Owner))return;
+                bool shown=review.Show.HasValue || review.Ai.HasValue ? AiSetting("ShowDTR") : false;
+                if(review.Ai is bool ai)
+                {
+                    // A hidden DTR is not an AI receipt. If it was originally hidden,
+                    // accept a second click only shortly after a visible matched reading.
+                    if(shown)aiVerifiedUntil=ReadAiIndicator(AiDisplay())==ai?Now+30000:0;
+                    if(aiVerifiedUntil==0 || Now>aiVerifiedUntil)
+                    {reviewHint="请临时显示 BMR 状态栏并"+Toggle(ai)+" AI，等状态更新后再核对。";return;}
+                }
+                if(review.Show is bool show && show!=shown)
+                {
+                    reviewHint=review.Ai.HasValue && !show?"AI 已核对，请在 30 秒内关闭 BMR 状态栏显示并再次核对。":
+                        "请在 BMR "+Toggle(show)+"状态栏显示，再核对。";
+                    return;
+                }
+                if(!aiPort.ExclusiveProvider() || !ReviewOwner(review.Owner))return;
+                movementReview=null;reviewHint="";aiVerifiedUntil=providerSampleAt=0;noProvider=false;
+                Log("BMR 原设置已核对，未发送切换命令");
+            }
+            catch(Exception ex)
+            {
+                aiVerifiedUntil=0;
+                reviewHint="BMR 状态读取失败，请检查插件和原设置后再次核对。";
+                Log(reviewHint+ex.Message);
+            }
+        }
+        internal void RevokeMovementLogin()
+        {
+            movementRevoked=true;
+            combat.RevokeLogin();
+        }
+        private bool SameMovementLogin()=>!movementRevoked && aiOwner!=0 && aiOwner==actor &&
+            DalamudServices.ClientState.IsLoggedIn && DalamudServices.PlayerState.IsLoaded &&
+            DalamudServices.PlayerState.ContentId==aiOwner && !DalamudServices.IsUnloading &&
+            !DalamudServices.Framework.IsFrameworkUnloading;
+        private bool CanWriteMovement()=>SameMovementLogin() && InventoryPort.Same(aiOwner) &&
+            !aiPort.Changed && aiPort.ExclusiveProvider() && !aiPort.Changed && SameMovementLogin();
+        private void DemandMovement()
+        {
+            if(!CanWriteMovement())throw new InvalidOperationException("角色、登录或战斗插件已变化");
+        }
+        private bool ChangeSetting(string key,bool value)
+        {
+            DemandMovement();
+            return AiSetting(key,value);
+        }
 #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
         private bool ExternalSource=>combat.ExternalRotation;
+        private bool WantsStandalone=>ExternalRotation && ConfiguredMovement;
+        private bool WithoutProvider()
+        {
+            try{return aiPort.NoMovementProvider();}
+            catch{return false;}
+        }
 #else
         private bool ExternalSource=>false;
+        private bool WantsStandalone=>false;
+        private bool WithoutProvider()=>false;
 #endif
+        private bool MovementReady(bool? standalone=null)
+        {
+            if(aiWatch)return !aiRestoring;
+            if(combat.PendingRelease)return false;
+            if(movementReview==null)return true;
+            noProvider=WithoutProvider();
+            if(noProvider)aiVerifiedUntil=0;
+            return noProvider && (standalone??WantsStandalone);
+        }
         private ulong aiOwner;
         private long aiSince, aiNext, aiRetryOff;
-        private string? priorRotation;
+        private string? priorRotation,priorDefinition;
         private int aiStage;
         // Stage 3 is reserved for legacy diagnostics. Local movement never hands off to BMR.
         private const int BmrMovement=3;
@@ -11562,6 +13309,11 @@ public sealed class BozjaDuo : OmniModuleBase
         {
             try
             {
+                if(aiRestoring)return false;
+                if(!MovementReady(ExternalSource && LocalMovement)){Halt(MovementNotice);return false;}
+                if(movementRevoked || !armed || cancelled || !DalamudServices.ClientState.IsLoggedIn ||
+                    !InventoryPort.Same(actor) || InventoryPort.Job!=jobAtStart)
+                    throw new InvalidOperationException("走位启动前角色、职业或授权已变化");
                 if(!aiWatch)aiExternal=ExternalSource;
                 if(aiStandalone)return CheckLocalMovement(now,true);
 #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
@@ -11576,6 +13328,8 @@ public sealed class BozjaDuo : OmniModuleBase
                     return true;
                 }
 #endif
+                // A provider may have appeared after the standalone preflight.
+                if(!aiWatch && movementReview!=null){Halt(MovementNotice);return false;}
                 if(!aiPort.ExclusiveProvider() || !aiExternal && aiPort.ForcedOff())throw new InvalidOperationException("检查战斗插件和强制停用状态");
                 if(!aiWatch)
                 {
@@ -11584,11 +13338,11 @@ public sealed class BozjaDuo : OmniModuleBase
                     aiSavedShow=AiSetting("ShowDTR");
                     aiSavedActions=AiSetting("ForbidActions");
                     aiSavedMovement=AiSetting("ForbidMovement");
-                    if(!aiSavedShow){temporaryShow=true;AiSetting("ShowDTR",true);}
+                    if(!aiSavedShow){temporaryShow=true;ChangeSetting("ShowDTR",true);}
                     aiNext=now+80;
                     return false;
                 }
-                if(aiPort.Changed || actor!=aiOwner || aiRestoring)throw new InvalidOperationException("角色或战斗插件已变化，或仍在归还 AI");
+                if(aiPort.Changed || !SameMovementLogin())throw new InvalidOperationException("角色或战斗插件已变化，或仍在归还 AI");
                 if(aiLocal && aiStage>=2)return CheckLocalMovement(now,true);
                 if(!armed || cancelled || !InventoryPort.Same(actor) || InventoryPort.Job!=jobAtStart)
                     throw new InvalidOperationException("走位确认时角色、职业或授权已变化");
@@ -11617,21 +13371,21 @@ public sealed class BozjaDuo : OmniModuleBase
                         if(ReadAiIndicator(display)==true)SwitchLocalAi(false,priorRotation);
                         else if(priorRotation!=null)
                         {
-                            if(aiPort.Changed || aiPort.Active()!=priorRotation || aiPort.ForcedOff() ||
+                            if(aiPort.Changed || aiPort.Active()!=priorRotation || aiPort.ForcedOff() || !CanWriteMovement() ||
                                !aiPort.Clear() || aiPort.Active()!=null)
                                 throw new InvalidOperationException("临时暂停玩家预设未确认");
                         }
                         aiStage=1;aiNext=now+140;return false;
                     }
-                    if(!aiSavedActions){temporaryActions=true;AiSetting("ForbidActions",true);}
-                    if(aiSavedMovement){temporaryMovement=true;AiSetting("ForbidMovement",false);}
+                    if(priorRotation!=null && on==false)
+                        priorDefinition=aiPort.Preset(priorRotation)??throw new InvalidOperationException("原有预设内容无法核实");
+                    if(!aiSavedActions){temporaryActions=true;ChangeSetting("ForbidActions",true);}
+                    if(aiSavedMovement){temporaryMovement=true;ChangeSetting("ForbidMovement",false);}
                     if(ReadAiIndicator(display)==false)
                     {
-                        if(aiExternal)SwitchExternalAi(true);
-                        else if(!DService.Instance().Command.ProcessCommand("/bmrai on"))throw new InvalidOperationException("未受理 /bmrai on");
+                        if(!SendAi(true,priorRotation))throw new InvalidOperationException("未受理 /bmrai on");
                         aiStarted=true;
-                        if(priorRotation!=null && aiPort.Active()==null && !aiPort.ForcedOff() && !aiPort.Set(priorRotation))
-                            throw new InvalidOperationException("原有输出预设待恢复");
+                        PreserveRotation(priorRotation);
                     }
                     Log($"已在场中选中瓦厉斯，AI 初始={display} 新启用={aiStarted} 预设={(aiExternal?"外置输出":priorRotation??"空")}");
                     aiStage=1;aiNext=now+140;return false;
@@ -11669,7 +13423,8 @@ public sealed class BozjaDuo : OmniModuleBase
                 if(on!=true || !AiSetting("ForbidActions") || AiSetting("ForbidMovement"))return Waiting();
                 if(!aiExternal && aiPort.Active()!=priorRotation)throw new InvalidOperationException("玩家预设有变化");
                 aiOn=true;
-                if(temporaryShow && !(aiExternal && aiStarted)){if(AiSetting("ShowDTR"))AiSetting("ShowDTR",false);temporaryShow=false;}
+                // Keep the indicator visible until the return command has its own receipt.
+                if(temporaryShow && !aiStarted){if(AiSetting("ShowDTR"))ChangeSetting("ShowDTR",false);temporaryShow=false;}
                 Log($"已确认 [{display}]，允许移动，输出独立");
                 return true;
             }
@@ -11679,7 +13434,7 @@ public sealed class BozjaDuo : OmniModuleBase
         {
             try
             {
-                if(cancelled || aiPort.Changed)throw new InvalidOperationException("已中止或战斗插件已更换");
+                if(cancelled || !SameMovementLogin() || aiPort.Changed)throw new InvalidOperationException("已中止或战斗插件已更换");
                 if(aiStandalone)
                 {
                     if(!aiExternal || !aiLocal || aiStage!=2 || aiRestoring || aiOwner!=actor ||
@@ -11698,146 +13453,237 @@ public sealed class BozjaDuo : OmniModuleBase
             }
             catch(Exception ex){Halt("内置走位已停止 · "+ex.Message);return false;}
         }
-        // Both AI commands clear Autorot.Preset synchronously in 7.5.6.17.
-        // Restore only the selection cleared by this call, never a newer selection.
-        private void SwitchExternalAi(bool enable)
+        // Both BMR AI commands may clear a preset. Never clear an outside rotation,
+        // or carry a write across a login, a provider change or a manual selection.
+        private bool SendAi(bool enable,string? current)
         {
-            // Both BMR AI toggles clear the active Autorotation selection.
-            // A conflict must never be fixed by clearing, borrowing or restoring a player preset.
-            if(!aiExternal || aiStandalone || !aiWatch || aiOwner!=actor || !InventoryPort.Same(actor) ||
-                aiPort.Changed || !aiPort.ExclusiveProvider())throw new InvalidOperationException("角色或 AI 来源变化");
-            if(aiPort.Active()!=null || aiPort.ForcedOff() || aiPort.Changed)
-                throw new InvalidOperationException("切换 AI 会清除当前 BMR 预设。请先自行停用该预设或解除强制停用，再重试");
-            var command=enable?"/bmrai on":"/bmrai off";
-            if(!DService.Instance().Command.ProcessCommand(command))
-                throw new InvalidOperationException("未受理 "+command);
+            if(aiExternal && current!=null || aiPort.Active()!=current || aiPort.ForcedOff() ||
+                !aiLocal && current!=null && (priorDefinition==null || aiPort.Preset(current)!=priorDefinition))
+                throw new InvalidOperationException("BMR 输出或强制停用状态已变化，未切换 AI");
+            DemandMovement();
+            try{return DService.Instance().Command.ProcessCommand(enable?"/bmrai on":"/bmrai off");}
+            catch
+            {
+                // The command can throw after BMR applied it. Only reverse after
+                // seeing the changed state, never resend the forward request.
+                if(!aiRestoring)
+                {
+                    if(enable)aiStarted=true;else aiSuspended=true;
+                    NoteMovementProblem("首次 AI 切换结果");
+                }
+                // A toggle may have cleared the original preset before failing.
+                // Restore only that exact verified definition, never a replacement.
+                if(!aiLocal && current!=null)
+                {
+                    try{PreserveRotation(current);}
+                    catch{NoteMovementProblem("原输出预设");}
+                }
+                throw;
+            }
+        }
+        private void PreserveRotation(string? current)
+        {
+            if(current==null)return;
+            try
+            {
+                DemandMovement();
+                if(aiPort.Active()==current)return;
+                if(aiPort.ForcedOff() || priorDefinition==null || aiPort.Preset(current)!=priorDefinition ||
+                    aiPort.Active()!=null || !CanWriteMovement())throw new InvalidOperationException("预设或角色已变化");
+                aiPort.Set(current);
+                if(!CanWriteMovement() || aiPort.Active()!=current)
+                    throw new InvalidOperationException("原有 BMR 输出预设待核对");
+            }
+            catch
+            {
+                NoteMovementProblem("原输出预设");
+                throw;
+            }
         }
         private void SwitchLocalAi(bool enable,string? current)
         {
-            if(aiExternal){SwitchExternalAi(enable);aiSuspended=!enable;return;}
-            if(aiPort.Changed || aiPort.ForcedOff() || aiPort.Active()!=current)
-                throw new InvalidOperationException("BMR 状态有变化，未切换 AI");
-            var cmd=enable?"/bmrai on":"/bmrai off";
-            if(!DService.Instance().Command.ProcessCommand(cmd))throw new InvalidOperationException("未受理 "+cmd);
+            if(!SendAi(enable,current))throw new InvalidOperationException("未受理 BMR AI 切换");
             aiSuspended=!enable;
-            if(aiPort.Changed || aiPort.ForcedOff())throw new InvalidOperationException("切换 AI 时战斗插件状态变化");
-            if(!enable)
-            {
-                // The original is reserved until the duty ends; never reactivate its movement track here.
-                if(aiPort.Active()!=null)throw new InvalidOperationException("AI 关闭后仍有活动预设");
-                return;
-            }
-            if(current!=null && aiPort.Active()==null && !aiPort.Set(current))
-                throw new InvalidOperationException("原输出预设待恢复");
-            if(aiPort.Active()!=current)throw new InvalidOperationException("切换 AI 后输出预设未确认");
+            if(!CanWriteMovement() || aiPort.ForcedOff() || aiPort.Active()!=null)
+                throw new InvalidOperationException("AI 切换后的输出预设未确认");
         }
-        private void ReleaseMovement()
+        private void NoteMovementProblem(string issue)
         {
-            if(!aiWatch)return;
+            if(restoreIssue==null)restoreIssue=issue;
+            else if(!restoreIssue.Contains(issue,StringComparison.Ordinal))restoreIssue+="、"+issue;
+        }
+        // A returned command is only a request. An old DTR value can still be
+        // displayed after the forward transition, especially on an immediate stop.
+        private bool AwaitAiReceipt(long now)
+        {
+            if(restoreAi is not bool target)return false;
+            bool? seen;
+            try {seen=ReadAiIndicator(AiDisplay());}
+            catch {seen=null;}
+            if(seen==target && (forwardSeen || restoreSent)){aiReturned=true;return false;}
+            if(now>=restoreDeadline)
+            {
+                NoteMovementProblem(target?"AI 开启状态":"AI 关闭状态");
+                return false;
+            }
+            if(restoreSent || seen==null || seen==target)return true;
+            forwardSeen=true;
             try
             {
-                if(aiStandalone)return;
-                if(aiLocal && !aiExternal)
+                var active=aiPort.Active();
+                if(active!=null && (aiExternal || aiLocal || active!=priorRotation))
+                    throw new InvalidOperationException("已保留玩家选择的预设");
+                if(!SendAi(target,active))
                 {
-                    try
-                    {
-                        if(!combat.RestoreOutput(!aiPort.Changed && aiOwner==actor,DalamudServices.PlayerState.ContentId))
-                            Log("原有输出预设归还待核对，保留当前选择",true);
-                    }
-                    catch(Exception ex){Log("预设归还未确认 · "+ex.Message,true);}
+                    // Retry only an explicit refusal. Never replay an accepted or ambiguous call.
+                    if(++restoreAttempts<2){restoreNext=now+150;return true;}
+                    NoteMovementProblem(target?"AI 开启请求被拒绝":"AI 关闭请求被拒绝");
+                    return false;
                 }
-                if(aiPort.Changed || !aiPort.ExclusiveProvider())throw new InvalidOperationException("战斗插件已改变");
-                if(aiExternal && aiStarted)
-                {
-                    try
-                    {
-                        var on=ReadAiIndicator(AiDisplay());
-                        if(on==true)SwitchExternalAi(false);
-                        else if(on==null)throw new InvalidOperationException("AI 状态无法回读");
-                    }
-                    catch(Exception e){Log("临时 AI 归还待确认 · "+e.Message,true);}
-                }
-                var current=aiExternal?null:aiPort.Active();
-                if(!aiExternal && aiStarted && (current==null || current==priorRotation) && !aiPort.ForcedOff())
-                {
-                    if(!DService.Instance().Command.ProcessCommand("/bmrai off"))throw new InvalidOperationException("未受理 /bmrai off");
-                    if(current!=null && aiPort.Active()==null && !aiPort.ForcedOff() && !aiPort.Set(current))
-                        Log("归还 AI 后原战斗预设待恢复",true);
-                }
-                if(temporaryMovement && !AiSetting("ForbidMovement"))AiSetting("ForbidMovement",aiSavedMovement);
-                if(temporaryActions && AiSetting("ForbidActions"))AiSetting("ForbidActions",aiSavedActions);
-                if(temporaryShow && AiSetting("ShowDTR"))AiSetting("ShowDTR",aiSavedShow);
-                if(!aiLocal)Log($"已处理 AI 归还，临时启用={aiStarted} 开启回读={aiOn}");
+                restoreSent=true;
+                PreserveRotation(active);
+                aiReturned=ReadAiIndicator(AiDisplay())==target;
+                return !aiReturned;
             }
-            catch(Exception e){Log("AI 归还待确认 · "+e.Message,true);}
-            finally
+            catch(Exception e)
             {
-                aiPort.Watch(false);
-                aiStage=0;aiWatch=aiStarted=aiOn=temporaryShow=temporaryMovement=temporaryActions=false;
-                aiExternal=aiStandalone=aiLocal=aiSuspended=aiRestoring=false;aiOwner=0;
-                priorRotation=null;
+                NoteMovementProblem("AI 切换未确认（"+e.Message+"）");
+                return restoreSent;
             }
+        }
+        private void RestoreSetting(string key,string label,bool original,ref bool outstanding,bool finalAttempt)
+        {
+            if(!outstanding)return;
+            try
+            {
+                DemandMovement();
+                if(AiSetting(key)!=original)ChangeSetting(key,original);
+                outstanding=false;
+            }
+            catch
+            {
+                if(finalAttempt)NoteMovementProblem(label);
+            }
+        }
+        private void EndMovementWatch()
+        {
+            try{aiPort.Watch(false);}
+            catch{NoteMovementProblem("插件状态监听");}
+            if(restoreIssue!=null && !aiStandalone)
+            {
+                bool? ai=aiReturned?null:aiSuspended?true:aiStarted?false:null;
+                bool rotation=!aiExternal && (aiStarted || aiSuspended || priorRotation!=null);
+                movementReview=new MovementReview(aiOwner,restoreIssue,
+                    temporaryShow || ai.HasValue?aiSavedShow:null,temporaryActions?aiSavedActions:null,
+                    temporaryMovement?aiSavedMovement:null,ai,rotation,priorRotation);
+                reviewHint="";aiVerifiedUntil=providerSampleAt=0;noProvider=false;
+                try{Log("BMR 归还待核对 · "+restoreIssue);}catch{ /* Diagnostics cannot retain a lease. */ }
+            }
+            aiReturned=false;
+            aiStage=0;aiWatch=aiStarted=aiOn=temporaryShow=temporaryMovement=temporaryActions=false;
+            aiExternal=aiStandalone=aiLocal=aiSuspended=aiRestoring=false;aiOwner=0;
+            priorRotation=priorDefinition=restoreIssue=null;
+            restoreAi=null;restoreSent=forwardSeen=false;restoreAttempts=settingAttempts=0;
+            restoreNext=restoreDeadline=0;
+            CaptureMovementRelease();
+        }
+        internal void AbandonMovement()
+        {
+            if(!aiWatch)return;
+            // No game or BMR request is permitted here. This can also run after the
+            // framework has stopped servicing callbacks.
+            RevokeMovementLogin();
+            combat.End();
+            if(!aiStandalone && (aiStarted || aiSuspended || temporaryMovement || temporaryActions ||
+                temporaryShow || combat.PendingRelease || restoreSent))
+                NoteMovementProblem("走位、AI 设置和输出预设（登录或实例已结束）");
+            EndMovementWatch();
         }
         internal void SettleMovement(bool closing=false)
         {
-            if(!aiLocal)
+            if(!aiWatch){if(!closing)PollMovementReview();return;}
+            if(!closing && !aiRestoring)
             {
-                if(closing || step is not (Stage.Center or Stage.Fight) || step==Stage.Fight && !combat.Running)
-                    ReleaseMovement();
+                if(!aiLocal && (step==Stage.Center || step==Stage.Fight && (combat.Running || combat.AwaitingRaise)))
+                {
+                    if(!aiPort.Changed)return;
+                    Halt("战斗插件已更换，停止本次 BMR 走位");
+                }
+                // Keep the local lease across a death, wipe, recommence and loot handling.
+                if(aiLocal && armed && step is (Stage.Center or Stage.Fight or Stage.Queue or Stage.Enter or Stage.Won or Stage.Loot or Stage.Exit))
+                {
+                    if(step==Stage.Enter && aiStage==2 && Round.State is (Phase.Walking or Phase.Targeting))
+                    {
+                        if(CheckLocalMovement(Now))return;
+                    }
+                    else
+                    {
+                        if(aiStage<2 || step is not (Stage.Enter or Stage.Center or Stage.Fight) || !aiPort.Changed)return;
+                        Halt("BossModReborn 插件已更换，停止本模块走位");
+                    }
+                }
+            }
+            if(aiStandalone){EndMovementWatch();return;}
+            long now=Now;
+            if(!aiRestoring)
+            {
+                aiRestoring=true;
+                restoreDeadline=now+3000;
+                restoreAi=aiSuspended ? true : aiStarted ? false : null;
+                forwardSeen=aiLocal ? aiStage>=2 : aiOn;
+            }
+            if(!SameMovementLogin() || aiPort.Changed)
+            {
+                if(aiLocal && !aiExternal)combat.RestoreOutput(false,0);
+                NoteMovementProblem("AI 和输出预设（角色、登录或战斗插件已变化）");
+                EndMovementWatch();
                 return;
             }
-            // Keep the original lease across a death, wipe, recommence and loot handling.
-            if(!closing && !aiRestoring && armed && step is (Stage.Center or Stage.Fight or Stage.Queue or Stage.Enter or Stage.Won or Stage.Loot or Stage.Exit))
+            if(now<restoreNext && now<restoreDeadline)return;
+            if(!InventoryPort.Same(aiOwner) && now<restoreDeadline)return;
+            if(restoreAi.HasValue)
             {
-                if(step==Stage.Enter && aiStage==2 && Round.State is (Phase.Walking or Phase.Targeting))
-                {
-                    if(CheckLocalMovement(Now))return;
-                }
-                else
-                {
-                    if(aiStage<2 || step is not (Stage.Enter or Stage.Center or Stage.Fight) || !aiPort.Changed)return;
-                    Halt("BossModReborn 插件已更换，停止本模块走位");
-                }
+                if(AwaitAiReceipt(now))return;
+                restoreAi=null;
             }
-            try
+            bool finalAttempt=++settingAttempts>=3 || now>=restoreDeadline;
+            RestoreSetting("ForbidMovement","禁止移动",aiSavedMovement,ref temporaryMovement,finalAttempt);
+            RestoreSetting("ForbidActions","禁止动作",aiSavedActions,ref temporaryActions,finalAttempt);
+            RestoreSetting("ShowDTR","状态栏显示",aiSavedShow,ref temporaryShow,finalAttempt);
+            if(!finalAttempt && (temporaryMovement || temporaryActions || temporaryShow))
             {
-                if(aiSuspended || aiRestoring)
-                {
-                    if(aiOwner!=actor || DalamudServices.PlayerState.ContentId!=aiOwner ||
-                       aiPort.Changed || !aiPort.ExclusiveProvider() || !aiExternal && aiPort.ForcedOff())
-                        throw new InvalidOperationException("角色或战斗插件已变化");
-                    if(aiSuspended && !closing && aiStage==1 && Now<aiNext)return;
-                    var state=ReadAiIndicator(AiDisplay());
-                    if(aiSuspended && state==false)
-                    {
-                        var current=aiExternal?null:aiPort.Active();
-                        if(current!=null && current!=priorRotation)throw new InvalidOperationException("输出预设已由玩家更改");
-                        SwitchLocalAi(true,current);
-                        aiRestoring=true;aiSince=Now;
-                    }
-                    if(state==true)Log("已确认 BMR AI 已开启");
-                    else if(!closing && aiRestoring && Now-aiSince<3000)return;
-                    else throw new InvalidOperationException("BMR AI 开启未回读");
-                }
+                restoreNext=now+150;
+                return;
             }
-            catch(Exception e){Log("AI 归还待确认 · "+e.Message,true);}
-            ReleaseMovement();
+            if(aiLocal && !aiExternal)
+            {
+                try
+                {
+                    if(!combat.RestoreOutput(CanWriteMovement(),aiOwner))NoteMovementProblem("原输出预设");
+                }
+                catch{NoteMovementProblem("原输出预设");}
+            }
+            if(combat.PendingRelease)NoteMovementProblem("临时战斗预设或默认预设可见性");
+            EndMovementWatch();
         }
         private void ResumeLocal()
         {
-            if(!Party.HasLeader || Selected==Role.None || Party.Zone!=Territory ||
+            if(!MovementReady()){Message=MovementNotice;return;}
+            if(!Party.HasLeader || Selected==Role.None)
+            {Log(Message="请先组队并选择接刀或输出。",true);return;}
+            if(Party.Zone!=Territory ||
                GameState.ContentFinderCondition!=DutyPort.FinderId || GameState.IsDutyCompleted ||
                !DService.Instance().DutyState.IsDutyStarted || !InventoryPort.Same(actor) ||
                !Game.Sample(Phase.Opening).Alive || team==null)
-            {Log("只接受本角色在已开始且未通关的博兹雅堡垒追忆战中选择职责后接手",true);return;}
+            {Log(Message="请进入追忆战，确认角色存活且副本尚未通关。",true);return;}
 #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
             combat.ExternalRotation=ExternalRotation;
             combat.OutputOnly=ConfiguredMovement;
 #else
             combat.OutputOnly=config.Move(actor);
 #endif
-            if(!combat.Probe(config.Preset??"",out var why)){Log(why,true);return;}
-            if(!Nav.IsPluginEnabled(false)){Log("请先开启 vnavmesh",true);return;}
+            if(!combat.Probe(config.Preset??"",out var why)){Log(Message=why,true);return;}
+            if(!Nav.IsPluginEnabled(false)){Log(Message="请先开启 vnavmesh",true);return;}
             Round.Leave();
             jobAtStart=InventoryPort.Job;bound=Party;lastReported=false;pendingStart=false;
             pulls=0;completed=0;confirmedEnd=false;queued=false;epochs=settledEpochs=[];
@@ -12306,6 +14152,8 @@ public sealed class BozjaDuo : OmniModuleBase
 
         internal bool Running => phase != Phase.Done;
         internal bool Pending => uncertain || order?.Selected==true;
+        internal bool MightHaveCharged { get; private set; }
+        internal static bool ReviewClosed=>Idle();
         internal bool Closed { get; private set; }
         internal bool Succeeded => !Running && Closed && !Pending && Error.Length == 0 &&
             ConfirmedCount > 0 && ConfirmedCount == items.Length;
@@ -12329,7 +14177,24 @@ public sealed class BozjaDuo : OmniModuleBase
         }
 
         internal void Cancel() => Interlocked.Exchange(ref cancelled,1);
+        internal void DetachForReview()
+        {
+            Cancel();
+            if(Running)End("已切换角色，停止兑换并保留未决回执。");
+        }
         private bool Cancelled => Volatile.Read(ref cancelled) != 0;
+
+        // The owning batch validates the independent full scan before resolving
+        // this terminal order. No phase can return to Find or Order from here.
+        internal bool RecordReview(bool received)
+        {
+            if(Running || !Pending || Current==0 || !ReviewClosed)return false;
+            if(received){Spent+=IdolShop.Cost(Current);++ConfirmedCount;}
+            order=null;
+            uncertain=false;
+            Closed=true;
+            return true;
+        }
 
         private void Fail(string reason)
         {
@@ -12384,6 +14249,7 @@ public sealed class BozjaDuo : OmniModuleBase
             catch (Exception ex)
             {
                 uncertain |= order?.Selected==true;
+                MightHaveCharged |= order?.MightHaveCharged==true;
                 End($"兑换状态异常（{ex.GetType().Name}），已停止，请核对物品和窗口。");
             }
         }
@@ -12405,6 +14271,7 @@ public sealed class BozjaDuo : OmniModuleBase
                 Status = message;
                 if (result == IdolShop.Receipt.Pending) return;
                 bool selected=order.Selected;
+                MightHaveCharged=result!=IdolShop.Receipt.Confirmed && order.MightHaveCharged;
                 order = null;
                 if (result != IdolShop.Receipt.Confirmed)
                 {
@@ -12574,8 +14441,12 @@ public sealed class BozjaDuo : OmniModuleBase
                     string who=aiLocal && aiStage==2 ? "本模块" :
                         aiLocal && aiStage==BmrMovement ? "BMR AI（本模块已让出）" :
                         aiOn ? "BMR AI" : "尚未确认";
-                    string special=Selected==Role.Catch && combat.ContactPause && Round.State is (Phase.Confirming or Phase.Confirmed)
-                        ?" · 当前接刀由本模块处理":"";
+                    string special=Selected==Role.Catch && combat.ContactPause
+                        ? Round.State switch {
+                            Phase.Confirming => " · 正在接刀",
+                            Phase.Confirmed => " · 拼刀请用 DR 或手动连按",
+                            _ => ""
+                        } : "";
                     return $"走位 · {who}    {RotationName}{special}";
                 }
                 if(step is Stage.Center or Stage.Enter)return "开场走中和选中首领 · 本模块";
@@ -12592,6 +14463,7 @@ public sealed class BozjaDuo : OmniModuleBase
                     price+=IdolShop.Cost(gear);
             int balance=v.BagCount(BozjaLoot.Idol)??-1;
             string goal=Helping?"打工，不兑换":plan.Unknown!=0?"请先核对 Omni 库存":
+                v.StaleGear(plan.TargetJobsMask)>0?"请先更新所选装备的仓库记录":
                 $"还缺 {plan.Missing} 件，需要 {price} 枚雕像";
             audit=$"背包雕像 {balance} 枚 · {goal}";
             Log($"Omni 头身手腿脚缺={string.Join("/",plan.Need)} 可开={string.Join("/",plan.Eligible)} 成本={price} 余额={balance}");
@@ -12684,8 +14556,44 @@ public sealed class BozjaDuo : OmniModuleBase
     {
         private RepairLease? autoRepair;
         private bool repairRequested, repairSettling;
-        private string lastRepair="";
-        private int repairEpoch;
+        private string lastRepair="", repairSkipped="";
+        private string repairOutstanding="",liveRepairNotice="";
+        private const string CheckPreviousRepair="上次停用时未确认自动修理开关已归还，请核对原角色的 Omni 自动修理。";
+        private const string InitialRepairState="启动刷取后核对 Omni 自动修理，停止时恢复原开关。";
+        internal bool HasRepairLease=>Volatile.Read(ref autoRepair)!=null;
+        internal string RepairReminder=>Volatile.Read(ref repairOutstanding);
+        internal string RepairNotice=>CombineRepairText(RepairReminder,liveRepairNotice);
+        internal string RepairReturnNotice=>autoRepair is { Pending:true, MayHaveChanged:true }
+            ? AddRepairWarning(RepairReminder,CheckPreviousRepair) : RepairReminder;
+        private static string CombineRepairText(string old,string current)=>
+            old.Length==0 ? current : current.Length==0 ? old : old+"\n"+current;
+        private static string AddRepairWarning(string old,string text)=>
+            old.Split('\n').Contains(text) ? old : CombineRepairText(old,text);
+        // Hand off text only. A new session never acquires a prior request,
+        // recheck token, actor or permission to change the previous switch.
+        internal void InheritRepairNotice(string notice)
+        {
+            if(notice.Length!=0)RememberRepairWarning(notice);
+        }
+        private void RememberRepairWarning(string notice)
+        {
+            string prior,updated;
+            do
+            {
+                prior=RepairReminder;
+                // Give even identical new warnings a fresh identity. A click
+                // for the earlier text cannot dismiss a newer incident.
+                updated=new string(AddRepairWarning(prior,notice).AsSpan());
+            }
+            while(!ReferenceEquals(Interlocked.CompareExchange(ref repairOutstanding,updated,prior),prior));
+        }
+        internal void ConfirmRepairNotice(string shown)=>
+            Interlocked.CompareExchange(ref repairOutstanding,"",shown);
+        private long repairCheckAt;
+        private int repairEpoch, repairRecheck;
+        internal bool CanRecheckRepair => autoRepair is { CanRecheck:true };
+        // The draw callback posts an edge only. The framework rechecks ownership.
+        internal void RecheckRepair() => Interlocked.Exchange(ref repairRecheck,1);
         internal void RevokeRepairLogin() => Interlocked.Increment(ref repairEpoch);
         internal void InvalidateRepair() => autoRepair?.InvalidateSnapshot();
 
@@ -12693,12 +14601,17 @@ public sealed class BozjaDuo : OmniModuleBase
         internal void DropRepair()
         {
             RevokeRepairLogin();
+            Interlocked.Exchange(ref repairRecheck,0);
+            liveRepairNotice=repairSkipped="";
+            RepairState=InitialRepairState;
             if (autoRepair is { Pending:true } lease)
             {
                 var outcome = lease.Abandon(out string reason);
-                RepairState = reason;
                 if (outcome == RepairLease.Result.Uncertain)
+                {
+                    RememberRepairWarning(reason);
                     DebugOutput.Warn($"[BozjaDuo {Revision}] {reason}");
+                }
             }
             autoRepair=null;
             repairRequested=repairSettling=false;
@@ -12710,38 +14623,86 @@ public sealed class BozjaDuo : OmniModuleBase
             if (autoRepair is { Pending:true, MayHaveChanged:true })
                 DebugOutput.Warn($"[BozjaDuo {Revision}] 停用时自动修理开关尚未确认归还，请检查。");
         }
-        internal string RepairState {get;private set;}="启动刷取后核对 Omni 自动修理，停止时恢复原开关。";
-        internal bool SettlingRepair => autoRepair is { Pending:true } && repairSettling;
+        internal string RepairState {get;private set;}=InitialRepairState;
+        internal bool DrainingRepair => autoRepair is { Pending:true } && repairSettling;
+        internal bool SettlingRepair => DrainingRepair && autoRepair is { Deferred:false };
+        private bool RepairAllowed()
+        {
+            if(!config.Repairs(actor))return false;
+            repairCheckAt=Now+5000;
+            switch(RequirementPanel.DailyRepair())
+            {
+                case false:return true;
+                case true:repairSkipped=RequirementPanel.RepairElsewhere;break;
+                default:repairSkipped=RequirementPanel.RepairUnknown;break;
+            }
+            liveRepairNotice=RepairState=repairSkipped;
+            return false;
+        }
         private void BeginRepair(InventoryView snapshot)
         {
-            if(redeemOnly || !config.Repairs(actor) || !armed || repairRequested || repairSettling || cancelled || snapshot.Character!=actor ||
-                autoRepair is { Pending:true } || !InventoryPort.Same(actor) || !DalamudServices.ClientState.IsLoggedIn ||
+            if(redeemOnly || !config.Repairs(actor) || !armed || repairRequested || cancelled || snapshot.Character!=actor ||
+                !InventoryPort.Same(actor) || !DalamudServices.ClientState.IsLoggedIn ||
                 snapshot.Host.Length==0 || mode is not (Mode.Once or Mode.Farm))return;
             repairRequested=true;
+            if(autoRepair is { Pending:true } previous)
+            {
+                // A new play session may proceed, but cannot borrow the old
+                // lease or send a second enable while its receipt is outstanding.
+                previous.InvalidateSnapshot();
+                PollRepair();
+                return;
+            }
+            liveRepairNotice=repairSkipped=lastRepair="";
+            RepairState=InitialRepairState;
+            if(!RepairAllowed())return;
             ulong owner=actor;
             string host=snapshot.Host;
             int epoch=Volatile.Read(ref repairEpoch);
             bool Same()=>Volatile.Read(ref repairEpoch)==epoch && actor==owner &&
                 DalamudServices.ClientState.IsLoggedIn && DalamudServices.PlayerState.IsLoaded &&
                 DalamudServices.PlayerState.ContentId==owner && !DalamudServices.IsUnloading;
-            var repair=new RepairPublic(owner,host,Same,()=>armed && !cancelled && !repairSettling);
+            var repair=new RepairPublic(owner,host,Same,()=>RepairAllowed() && armed && !cancelled && !repairSettling);
             autoRepair=repair.Create();
             PollRepair();
         }
         private void ReleaseRepair()
         {
             repairRequested=false;
+            if(repairSkipped.Length!=0 && liveRepairNotice==repairSkipped)liveRepairNotice="";
+            repairSkipped="";
             if(autoRepair is not { Pending:true } lease)return;
             repairSettling=true;
             lease.RequestStop();
-            if(InventoryPort.Same(actor))PollRepair();
+            PollRepair();
         }
         internal void PollRepair()
         {
+            bool recheck=Interlocked.Exchange(ref repairRecheck,0)!=0;
             if(autoRepair is not { Pending:true } lease)return;
+            // Login events revoke the epoch even during drain. A different
+            // actor observed without a logout event also ends this lease.
+            ulong current=DalamudServices.PlayerState.IsLoaded ? DalamudServices.PlayerState.ContentId : 0;
+            if(!DalamudServices.ClientState.IsLoggedIn || current!=0 && current!=actor)
+            {DropRepair();return;}
             if(!InventoryPort.Same(actor)){lease.InvalidateSnapshot();return;}
-            var result=lease.Tick(!repairSettling && !cancelled && armed, Now, out string why);
+            if(recheck)lease.Recheck();
+            bool wanted=!repairSettling && !cancelled && armed && config.Repairs(actor);
+            if(wanted && Now>=repairCheckAt)wanted=RepairAllowed();
+            var result=lease.Tick(wanted, Now, out string why);
             if(why!="正在核对自动修理状态。")RepairState=why;
+            liveRepairNotice=result switch
+            {
+                RepairLease.Result.Blocked or RepairLease.Result.Deferred => why,
+                RepairLease.Result.Waiting when lease.StopRequested=>RepairState,
+                _=>repairSkipped
+            };
+            if(repairSkipped.Length!=0 && result==RepairLease.Result.Blocked)liveRepairNotice=repairSkipped;
+            if(result==RepairLease.Result.Uncertain)
+            {
+                RememberRepairWarning(why);
+                RepairState=InitialRepairState;
+            }
             if(result!=RepairLease.Result.Waiting && why!=lastRepair)
             {
                 Log($"修理 {result} · {why} {RepairLine}");
@@ -12889,6 +14850,21 @@ public sealed class BozjaDuo : OmniModuleBase
             }
             catch(Exception){return null;}
         }
+        // The panel cache can predate a switch. Check again on the framework
+        // thread before enabling Omni, including when the panel was never open.
+        internal static bool? DailyRepair()
+        {
+            if(DR("AutoRepair") is bool enabled)return enabled;
+            try
+            {
+                if(!DalamudServices.PluginInterface.InstalledPlugins.Any(
+                    p=>p.IsLoaded && p.InternalName=="DailyRoutines"))return false;
+            }
+            catch(Exception){ }
+            return null;
+        }
+        internal const string RepairElsewhere="DR 自动修理已开启，不再临时开启 Omni。若两处都已开启，请只保留一处。";
+        internal const string RepairUnknown="未能确认 DR 自动修理状态，暂不启用 Omni。请在设置的联动页核对。";
         private void Refresh()
         {
             long now=Environment.TickCount64;
@@ -12930,6 +14906,8 @@ public sealed class BozjaDuo : OmniModuleBase
             if(original==true)Note(owner.L("NoOtherBoss"));
             else if(needBmr && bmr==false)Note(owner.L("NeedBmr"));
             if(party && dr==true && aliases!=false)Note(owner.L(aliases==true?"AliasOff":"AliasCheck"));
+            if(repair==true)Note(RepairElsewhere);
+            else if(dr!=false && repair==null)Note(RepairUnknown);
             if(leave==true || treasures==true || commence==true)
             {
                 var conflicts=new List<string>(3);
@@ -12953,7 +14931,7 @@ public sealed class BozjaDuo : OmniModuleBase
             {
                 ImGui.TextWrapped(Item("DrAutoQte",qte)+"    ·    "+Item("DrRepair",repair));
                 ImGui.TextWrapped(Item("DrJoin",commence)+"    ·    "+Item("DrLeave",leave));
-                if(treasures==true)ImGui.TextWrapped(Item("DrOpen",treasures));
+                ImGui.TextWrapped(Item("DrOpen",treasures));
                 if(party)ImGui.TextWrapped(Item("DrAlias",aliases));
                 if(repair==true)Note(owner.L("DrRepairHelp"));
             }
@@ -12968,6 +14946,7 @@ public sealed class BozjaDuo : OmniModuleBase
     internal sealed class RedeemBatch
     {
         private enum Stage { Start, Inspect, DoubleCheck, Shop, Verify, Done }
+        internal System.DateTimeOffset SessionStartedUtc { get; set; }
         private readonly ulong owner;
         private readonly int targets,keep,reserve;
         private readonly Func<bool> allowed;
@@ -12980,6 +14959,24 @@ public sealed class BozjaDuo : OmniModuleBase
         internal static RedeemBatch ForDeparture(ulong owner,int targetMask,int keep,int reservedBag,
             Func<bool> allowed) =>
             new RedeemBatch(owner,targetMask,keep,reservedBag,allowed){departure=true};
+
+        // A full departure scan proves remote ownership. Just before spending
+        // gil, re-read the local pieces, coffers, idols, job, set and free slots.
+        // This never opens a shop, refreshes a grant or issues a second IPC scan.
+        internal bool ReadyToDepart(InventoryView stock)
+        {
+            if(!departure || !PreviewReady || Running || arrivalClaimed || authority==null ||
+               stock.Character!=owner || stock.Host!=authority.Host || stock.Revision<authority.Revision ||
+               stock.Job!=authority.Job || stock.Set!=authority.Set || stock.TargetJobsMask!=targets ||
+               stock.BagCount(BozjaLoot.Idol)!=InitialIdols || !Authorized() || !InventoryPort.Ready(owner))
+                return false;
+            var live=new InventoryView(owner);
+            InventoryPort.Read(live,countsOnly:true);
+            return live.Bag.GetValueOrDefault(BozjaLoot.Idol)==InitialIdols &&
+                Inspect(stock,live,0,out var items,out var price).Length==0 &&
+                price==TotalCost && items.AsSpan().SequenceEqual(list) &&
+                InventoryPort.Ready(owner) && Authorized();
+        }
 
         // Call once at the merchant. The preview grants no purchase on its own.
         internal bool BeginArrival(bool execute=false)
@@ -13004,7 +15001,17 @@ public sealed class BozjaDuo : OmniModuleBase
         // A row selection can never carry its permission into a confirmation.
         private uint checking;
         private bool checkingConfirmation;
-        private long selectedRevision=-1;
+        private long selectedRevision=-1, highestRevision=-1;
+        // A failed confirmation or an inconclusive manual review can still expose
+        // a newer revision. It never grants permission to place another order.
+        private bool CurrentRevision(InventoryView view)
+        {
+            if(authority==null || view.Character!=owner || view.Host!=authority.Host ||
+                view.SnapshotAt.Length==0 || view.Revision<Math.Max(authority.Revision,highestRevision) ||
+                view.Revision<probe.HighestFor(owner,authority.Host))return false;
+            highestRevision=view.Revision;
+            return true;
+        }
         private InventoryView? first,authority;
         private uint[] list=[];
         private IdolFinish? payment;
@@ -13026,6 +15033,79 @@ public sealed class BozjaDuo : OmniModuleBase
         internal string Error { get; private set; }="";
         internal string Items=>string.Join("/",list);
 
+        private InventoryView? unchangedReview;
+        private long reviewedAt;
+        private bool sawChange;
+        private bool NeedsConfirmation=>sawChange || payment?.MightHaveCharged==true;
+        internal bool CanConfirmNoCharge=>!Running && Pending && unchangedReview!=null && NeedsConfirmation;
+
+        // No menu callbacks, payment, routing or grant renewal. A late, exact
+        // debit AND the new local item can reconcile this one terminal order.
+        // Negative evidence requires separate full scans of a closed checkout.
+        internal bool Review(InventoryView fresh,bool confirmNoCharge,out string detail)
+        {
+            detail="兑换回执仍待核对，请关闭商店和确认窗口后重新检查。未重发";
+            var prior=unchangedReview;
+            unchangedReview=null;
+            if(Running || !Pending || payment is not {Running:false} stopped || authority==null ||
+               Current==0 || ReferenceEquals(fresh,authority) || ReferenceEquals(fresh,first) ||
+               InventoryProbe.All.Any(id=>id!=0 && fresh.BagCount(id)==null) || !CurrentRevision(fresh) ||
+               !InventoryPort.Ready(owner) || !IdolFinish.ReviewClosed)return false;
+
+            uint item=Current;
+            int expected=InitialIdols-Spent,price=IdolShop.Cost(item);
+            int held=fresh.Live.GetValueOrDefault(item);
+            if(fresh.BagCount(BozjaLoot.Idol) is not int balance || price<=0 ||
+               fresh.Live.GetValueOrDefault(BozjaLoot.Idol)!=balance)return false;
+            sawChange|=balance!=expected || held!=0;
+            var live=new InventoryView(owner);
+            try { InventoryPort.Read(live,countsOnly:true); }
+            catch(InvalidOperationException){return false;}
+            if(live.Live.GetValueOrDefault(item)!=held ||
+               live.Bag.GetValueOrDefault(BozjaLoot.Idol)!=balance ||
+               live.Live.GetValueOrDefault(BozjaLoot.Idol)!=balance ||
+               !InventoryPort.Ready(owner) || !IdolFinish.ReviewClosed)return false;
+
+            bool received=held==1 && balance==expected-price && fresh.VerifiedOwned(item);
+            if(!received)
+            {
+                // The selection itself can be cancelled because a retainer
+                // just reported this piece. Remote stock is never delivery.
+                // It can only end an unchanged bill after manual confirmation.
+                bool stored=held==0 && fresh.BagCount(item)==0 && fresh.CountComplete(item) &&
+                    fresh.CountComplete(50573u+(item-30142)/5) && fresh.VerifiedOwned(item);
+                sawChange|=stored;
+                if(held!=0 || balance!=expected || !(MissingPiece(fresh,item) || stored))
+                {
+                    detail=$"请核对装备 {item} 和雕像。交易前 {expected} 枚，单价 {price} 枚，现有 {balance} 枚。回执不一致，未重发";
+                    return false;
+                }
+                long now=InventoryPort.Now;
+                long quiet=NeedsConfirmation?12_000:1_500;
+                bool same=prior!=null && prior.Revision==fresh.Revision &&
+                    prior.Host==fresh.Host && prior.Character==fresh.Character &&
+                    prior.Total(item)==fresh.Total(item) && now>=reviewedAt;
+                if(!same || ReferenceEquals(prior,fresh) || now-reviewedAt<quiet ||
+                   NeedsConfirmation && !confirmNoCharge)
+                {
+                    if(!same)reviewedAt=now;
+                    unchangedReview=same?prior:fresh;
+                    int seconds=(int)Math.Max(0,(quiet-(now-reviewedAt)+999)/1000);
+                    string wait=seconds>0?$"请等 {seconds} 秒后":"请";
+                    detail=(stored?$"仓库已有装备 {item}，随身未新增，未见雕像扣款，{wait}":
+                                   $"未见装备 {item} 到账或雕像扣款，{wait}")+
+                        (NeedsConfirmation?"核实确实未扣款，再点「已核实未扣款，重新检查」":"再次检查库存")+
+                        "。不会自动续单";
+                    return false;
+                }
+            }
+            if(!stopped.RecordReview(received))return false;
+            detail=(received?$"已补记装备 {item} 到账，扣除 {price} 枚雕像":$"装备 {item} 未交易")+
+                $"。本批实收 {ConfirmedCount}/{ExpectedCount} 件，实扣 {Spent} 枚。旧批已结束，未续单";
+            Status=detail;
+            return true;
+        }
+
         // The caller captures the active actor, party/leader, role, immutable goal
         // and grant in allowed(). It must not create a second instance after failure.
         internal RedeemBatch(ulong owner,int targetMask,int keep,int reservedBag,
@@ -13041,6 +15121,14 @@ public sealed class BozjaDuo : OmniModuleBase
         {
             Interlocked.Exchange(ref cancelled,1);
             payment?.Cancel();
+        }
+
+        internal void DetachForReview()
+        {
+            Cancel();
+            unchangedReview=null;
+            payment?.DetachForReview();
+            if(Running)End("已切换角色，停止本次兑换");
         }
 
         private bool Authorized() => Volatile.Read(ref cancelled)==0 && InventoryPort.Same(owner) &&
@@ -13107,10 +15195,8 @@ public sealed class BozjaDuo : OmniModuleBase
             probe.Tick();
             if(probe.Running)return null;
             checking=0;
-            if(probe.Result is not { } fresh || fresh.Character!=owner || fresh.Host!=authority.Host ||
-                ReferenceEquals(fresh,authority) || fresh.SnapshotAt.Length==0 ||
+            if(probe.Result is not { } fresh || ReferenceEquals(fresh,authority) || !CurrentRevision(fresh) ||
                 fresh.Job!=authority.Job || fresh.Set!=authority.Set ||
-                fresh.Revision<authority.Revision || fresh.Revision<selectedRevision ||
                 (ConfirmedCount==0 && fresh.Revision!=authority.Revision) ||
                 (confirm && fresh.Revision!=selectedRevision))
                 return "Omni 查询失败或库存已变化，已停止兑换";
@@ -13208,6 +15294,7 @@ public sealed class BozjaDuo : OmniModuleBase
                 if(probe.Running)return;
                 if(probe.Result is not { } v)
                 { End(probe.Error.Length>0?probe.Error:"未取得本次独立完整库存");return; }
+                v.SessionStartedUtc=SessionStartedUtc;
                 v.TargetJobsMask=targets;
                 if(first!=null && (ReferenceEquals(v,first) || first.Character!=v.Character ||
                     v.Host!=first.Host || v.Job!=first.Job || v.Set!=first.Set ||
@@ -13498,6 +15585,8 @@ public sealed class BozjaDuo : OmniModuleBase
                 1 + (Interlocked.Increment(ref serial) & 8191));
             if (!Finite(mark)) return End("导航终点异常。", false, out why);
             route[^1] = mark;
+            if (cancelled || !authorized() || cancelled)
+                return End("开始步行前队伍或授权已变化，未发送路线。", false, out why);
             prefix = here;
             prefixAllowed = true;
             issued = route.ToArray();
@@ -13520,6 +15609,9 @@ public sealed class BozjaDuo : OmniModuleBase
         internal enum Result { Waiting, Merchant, Reception, Room, Stopped }
         private readonly IGame game = new Game();
         private readonly long deadline = InventoryPort.Now + 135_000;
+        // Allow a full active-party publication interval (190 ms) before the
+        // final read. A stop queued on a peer may run after us on this frame.
+        private readonly long checkAfter = InventoryPort.Now + 200;
         private uint start;
         private uint Area => back ? IdolFare.Gridania : IdolFare.Crystarium;
         private bool requested, paid, approach, staged, entered, processing, stopped, terminal;
@@ -13527,6 +15619,7 @@ public sealed class BozjaDuo : OmniModuleBase
         private IdolFare.Quote quote;
         private IdolWalk? walk;
         private readonly IdolFare.SellerArrival sellerArrival = new();
+        internal Func<bool>? VerifyFare { get; init; }
         internal uint? Charged => paid ? quote.Price : null;
         internal string Status { get; private set; } = "正在确认行程";
         internal bool InFlight => requested && !paid;
@@ -13570,6 +15663,15 @@ public sealed class BozjaDuo : OmniModuleBase
         {
             long now = InventoryPort.Now;
             if (now >= deadline) return End("行程超时");
+            // During a teleport already issued by us the roster may disappear.
+            // This is a bounded, read-only wait. A missing leader never grants
+            // permission to pay, walk, interact with the seller or start a bill.
+            if (InFlight && !Game.Party().HasLeader)
+            {
+                if (now >= until) return End("传送后未能核实原队伍");
+                Status = "已请求传送，等待原队伍恢复";
+                return Result.Waiting;
+            }
             if (!Active(permit)) return End("本次行程授权已撤销或角色状态改变");
             uint zone = DalamudServices.ClientState.TerritoryType;
             if (entered)
@@ -13583,6 +15685,7 @@ public sealed class BozjaDuo : OmniModuleBase
                 return Result.Waiting;
             }
             if (Dialog()) return End("已有对话或其他窗口，未代为操作");
+            if (now < checkAfter) return Result.Waiting;
             if (start == 0)
             {
                 if (zone != Area && zone != (back ? IdolFare.Crystarium : IdolFare.Inn))
@@ -13598,9 +15701,11 @@ public sealed class BozjaDuo : OmniModuleBase
                 if (!Active(permit) || Dialog() || !game.CanWalk ||
                     !CrystariumQuote.Inspect(owner, back, out var fresh) || quote != fresh)
                     return End("即将传送时角色、授权、路径或费用发生变化");
+                if (VerifyFare?.Invoke()!=true)
+                    return End("队伍、职业、套装、装备、雕像或背包空位已变化，未发起传送");
                 var tp = BzGame.UI.Telepo.Instance();
                 if (tp == null || tp->ActiveTeleportRequest || tp->UseTicketInvoker.AddonId != 0 ||
-                    stopped || !InventoryPort.Same(owner) || DalamudServices.ClientState.TerritoryType != start)
+                    !Active(permit) || DalamudServices.ClientState.TerritoryType != start)
                     return End("传送条件变化，未发起");
                 requested = true;
                 until = now + 45_000;
@@ -13687,17 +15792,24 @@ public sealed class BozjaDuo : OmniModuleBase
         private bool tripBack;
 
         // The owner binds a single authorized plan to this trip. Arrival grants no purchase rights.
-        private bool StartIdolTravel(bool back, uint gilLimit, Func<bool> authorized, Action arrived)
+        private bool StartIdolTravel(bool back, uint gilLimit, Func<bool> authorized, Func<bool> verifyFare, Action arrived)
         {
-            if (actor == 0 || Active || armed || Helping || cancelled || trip != null ||
+            // Only this player's pre-checked payment may take over its own
+            // Ready stage. Keep the active party cursor for a final withdrawal.
+            var source = fareBill;
+            bool handoff = !back && channelTrip && armed && mode == Mode.Farm && step == Stage.Ready &&
+                source != null && me.Has(RedemptionVote.Offer) &&
+                redeemThisRun && ReferenceEquals(authorized, redemptionGrant);
+            if (actor == 0 || Busy || (Active || armed) && !handoff || Helping || cancelled || trip != null ||
                 combat.Running || combat.PendingRelease || Round.Active || use.Pending || !use.Restored ||
                 !InventoryPort.Ready(actor) || !authorized() || cancelled) return false;
             var owner = actor;
             tripBack = back;
-            tripPermission = () => actor == owner && !cancelled && !armed && !Helping &&
+            tripPermission = () => actor == owner && !cancelled && !Helping &&
+                (!armed || handoff && channelTrip && ReferenceEquals(source, fareBill) && step == Stage.Inspect) &&
                 !Busy && !combat.Running && !combat.PendingRelease && !Round.Active && authorized();
             tripArrived = arrived;
-            trip = new(owner, back, gilLimit);
+            trip = new(owner, back, gilLimit) { VerifyFare = verifyFare };
             Go(Stage.Inspect, back ? "正在返回栖木旅馆" : "正在前往莫雯商会的商人", 140_000);
             return true;
         }
@@ -13714,8 +15826,10 @@ public sealed class BozjaDuo : OmniModuleBase
         {
             if (trip is not { } current || tripPermission is not { } allowed || tripArrived is not { } onArrival)
             { Halt("行程凭据缺失"); return; }
+            if (channelTrip && !FareWitness(Now)) return;
             var result = current.Tick(allowed);
             if (!ReferenceEquals(current, trip)) return;
+            if (channelTrip && current.InFlight && result == IdolTravel.Result.Waiting) ReleaseChannelFare();
             Message = current.Status;
             if (result == IdolTravel.Result.Waiting) return;
             bool ok = result == (tripBack ? IdolTravel.Result.Room : IdolTravel.Result.Merchant);
@@ -13750,10 +15864,32 @@ public sealed class BozjaDuo : OmniModuleBase
         private Rewards.Result? approvedReward;
         private InventoryProbe? departureScan;
         private Team? departureTeam;
+        private uint[] departureJobs=[];
         private uint? approvedFare;
         private Func<bool>? reviewGrant,redemptionGrant;
         internal string ExchangeNote=>voucherNote;
         private bool ReceiptInFlight=>voucher is {Running:true};
+        internal bool VoucherNeedsReview=>voucher is {Running:false,Pending:true};
+        internal bool VoucherCanConfirmNoCharge=>VoucherNeedsReview && voucher!.CanConfirmNoCharge;
+
+        // Only a new, user-requested full inventory scan calls this. Closing the
+        // old batch never resumes it and cannot grant a new trip or purchase.
+        private bool ReviewVoucher(InventoryView fresh,out string detail,bool confirmNoCharge=false)
+        {
+            if(voucher is not {Running:false,Pending:true} bill || armed || cancelled ||
+               trip!=null || redeemStarting || redeemArrived || fresh.Character!=actor)
+            {detail="当前无法核对这笔兑换，未发出新请求";return false;}
+            bool done=bill.Review(fresh,confirmNoCharge,out detail);
+            voucherNote=detail;
+            if(done)
+            {
+                previousPaid=bill.ConfirmedCount;
+                CancelVouchers();
+                voucher=null;
+            }
+            Log(detail,true);
+            return done;
+        }
         private void CancelVouchers()
         {
             redeemThisRun=false;redeemStarting=false;reviewGrant=redemptionGrant=null;redeemArrived=false;
@@ -13805,13 +15941,17 @@ public sealed class BozjaDuo : OmniModuleBase
                 return false;
             }
             if(!CanReview(v,reward,me.Missing) || reward.ExchangeCost is not int price)return false;
-            if(DalamudServices.ClientState.TerritoryType!=179)
-            {
-                Halt(voucherNote="雕像已够，请在旅馆开始兑换。");return true;
-            }
             if(!CanPreviewInsteadOfQueue(v,me.Missing))
             {
-                Halt(voucherNote=$"已停刷。换齐还要腾 {me.Missing+reserve-v.BagFree} 格");return true;
+                voucherNote=DalamudServices.ClientState.TerritoryType!=179
+                    ? "雕像已够，请在栖木旅馆开始兑换。"
+                    : $"雕像已够，换齐还要腾 {me.Missing+reserve-v.BagFree} 格。";
+                if(me.Has(RedemptionVote.Only) || me.Has(Signal.LowSpace))
+                {Halt(voucherNote);return true;}
+                // Another party member may still need a duty. An affordable list
+                // can veto our own request, but only a preview grants an Offer.
+                me.Flags|=RedemptionVote.Funded;
+                return false;
             }
             var original=actor;
             var target=v.TargetJobsMask;
@@ -13826,13 +15966,14 @@ public sealed class BozjaDuo : OmniModuleBase
                     saved!=Math.Clamp(config.Reserve,0,100) || target!=config.TargetJobsFor(original) ||
                     !InventoryPort.Same(original))return false;
                 var current=Game.Party();
-                return (!current.HasLeader && trip!=null) ||
-                    current.Self==original && group.SameParty(current) && group.Leader==current.Leader;
+                return current.HasLeader && current.Self==original &&
+                    group.SameParty(current) && group.Leader==current.Leader;
             }
             if(!Allowed()){Halt(voucherNote="角色、队伍或收集设置已变，已停刷");return true;}
             reviewGrant=Allowed;voucherCount=me.Missing;voucherPrice=price;
             approvedStock=v;approvedReward=reward;
             voucher=RedeemBatch.ForDeparture(original,target,keep,saved,Allowed);
+            voucher.SessionStartedUtc=v.SessionStartedUtc;
             redeemStarting=true;redeemArrived=false;redemptionDeadline=Now+85_000;
             Go(Stage.Inspect,"雕像够用，正在独立核对剩余装备和每笔价格",90_000);
             return true;
@@ -13968,6 +16109,9 @@ public sealed class BozjaDuo : OmniModuleBase
                 redemptionGrant==null || !redemptionGrant() || !InventoryPort.Ready(actor) ||
                 DalamudServices.ClientState.TerritoryType!=179)
             {Halt(voucherNote="本人授权或库存发生变化，未出发");return true;}
+            departureJobs=ReadPartyJobs(bound);
+            if(departureJobs.Length!=bound.Count)
+            {Halt(voucherNote="未能核对队员职业，未出发");return true;}
             departureTeam=peers;
             departureScan=new InventoryProbe();
             redeemStarting=true;
@@ -13990,6 +16134,7 @@ public sealed class BozjaDuo : OmniModuleBase
             if(!ReferenceEquals(departureScan,probe) || probe.Running)return;
             if(probe.Result is not {} fresh || ReferenceEquals(fresh,prior))
             {Halt(voucherNote="未能重新读取 Omni 库存，未出发");return;}
+            fresh.SessionStartedUtc=prior.SessionStartedUtc;
             fresh.TargetJobsMask=prior.TargetJobsMask;
             if(fresh.Character!=actor || fresh.Host!=prior.Host || fresh.Revision<prior.Revision ||
                 fresh.Job!=prior.Job || fresh.Set!=prior.Set || !CanPreviewInsteadOfQueue(fresh,voucherCount) ||
@@ -14000,12 +16145,38 @@ public sealed class BozjaDuo : OmniModuleBase
                (!group.Rows.Select(x=>x.Generation).SequenceEqual(redemptionEpochs) ||
                 RedemptionVote.Decide(bound,group.Rows,me,Now)!=RedemptionVote.Result.End))
             {Halt(voucherNote="队伍确认发生变化，未出发");return;}
+            var peers=departureTeam;
+            var jobs=departureJobs;
+            bool StillApproved()=>ReferenceEquals(voucher,bill) && ReferenceEquals(check,redemptionGrant) &&
+                check() && PartyJobsMatch(bound,jobs) && bill.ReadyToDepart(fresh);
+            bool VerifyFare()
+            {
+                if(!StillApproved())return false;
+                // Re-read the original party channel on the dispatching frame.
+                // Channel witnesses can veto, never grant a local trip.
+                if(peers==null)return VerifyChannelFare();
+                long at=Now;
+                return peers.Publish(me,at) && peers.Complete &&
+                    peers.Rows.Select(x=>x.Generation).SequenceEqual(redemptionEpochs) &&
+                    peers.Rows.All(x=>at-x.Stamp<=1200 && x.Round==me.Round && x.Sequence==me.Sequence &&
+                        x.LastSettled==me.LastSettled && !x.Has(Signal.LastRun) && x.Has(RedemptionVote.Acknowledge) &&
+                        (x.Mode==Mode.Farm && x.Step==Stage.Ready ||
+                         x.Mode==Mode.Off && x.Step is Stage.Inspect or Stage.Finish));
+            }
             departureScan=null;departureTeam=null;redeemStarting=false;
             approvedStock=null;approvedReward=null;
             long now=Now;
-            Finish("全队已确认，准备前往水晶都");
-            Publish(now);
-            if(!StartIdolTravel(false,limit,check,()=>
+            if(peers==null)
+            {
+                if(!redeemThisRun || !BindChannelFare(now,StillApproved))
+                {Halt("本人或小队兑换确认已失效，未出发");return;}
+            }
+            else
+            {
+                Finish("全队已确认，准备前往水晶都");
+                Publish(now);
+            }
+            if(!StartIdolTravel(false,limit,check,VerifyFare,()=>
             {
                 if(!check() || !ReferenceEquals(voucher,bill) || !InventoryPort.Ready(actor) ||
                     !bill.BeginArrival(execute:true))
