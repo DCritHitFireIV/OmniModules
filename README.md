@@ -2,16 +2,6 @@
 
 适用于 Omni Toolbox 1.2.2.6 及以上版本。
 
-## 添加订阅
-
-在 Omni 的「插件设置 → 在线模块」粘贴下面的地址，点 **＋**。回到「树树妙妙屋 → 在线」，搜索并启用需要的模块。
-
-```text
-https://raw.githubusercontent.com/DCritHitFireIV/OmniModules/main/TreeHouseModules.json
-```
-
-如果已加载同名本地模块，请先移除本地注册，避免重复加载。
-
 ## 理想中的系列 自动博兹雅堡垒追忆战
 
 装备可以进收藏柜 80级染色校服 自动完成老屁股**歼殛战**
