@@ -16,6 +16,22 @@
           "Description": "装备可以进收藏柜 80级染色校服 自动完成老屁股歼殛战"
         }
       }
+    },
+    {
+      "InternalName": "CraftThousand",
+      "Author": "fire",
+      "RepositoryURL": "https://github.com/DCritHitFireIV/OmniModules",
+      "Version": "1.0.0.8",
+      "ApiVersion": 1,
+      "MinimumOmniVersion": "1.2.2.6",
+      "File": "Modules/CraftThousand.cs",
+      "Sha256": "7436C5775AF75CD627E59711DEAA33CFF1063E28820873C46592183BB19F9CCB",
+      "Localization": {
+        "Source": {
+          "Title": "巧匠千次制作",
+          "Description": "核对 8 个生产职业的 51–100 级制作成就，共 40 档，每档 1,000 次。可按职业、按档或整单分批制作。"
+        }
+      }
     }
   ]
 }
