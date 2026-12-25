@@ -41,7 +41,8 @@ using BzGame = FFXIVClientStructs.FFXIV.Client.Game;
 using BzInv = FFXIVClientStructs.FFXIV.Client.Game.InventoryType;
 using BzSets = FFXIVClientStructs.FFXIV.Client.UI.Misc.RaptureGearsetModule;
 using BzContext = FFXIVClientStructs.FFXIV.Client.UI.Agent.AgentInventoryContext;
-using Nav = OmenTools.Dalamud.vnavmeshIPC;
+using Nav = TreeTools.Dalamud.NavexNavigation;
+using NavexIPC = OmenTools.Dalamud.NavexIPC;
 #endif
 
 namespace OmniToolbox.TreeHouseOnline;
@@ -718,13 +719,27 @@ public sealed class BozjaDuo : OmniModuleBase
 #if !BOZJA_CHECKS
     private sealed class Game : IGame
     {
-        // The convenience getters substitute false, zero or [] on failure. These reads
-        // must distinguish an unavailable provider from a successfully observed idle path.
-        private static T Read<T>(string name) =>
-            DalamudServices.PluginInterface.GetIpcSubscriber<T>("vnavmesh." + name).InvokeFunc();
+        // Direct IPC reads distinguish an unavailable Navex provider from an idle path.
+        private static ulong ReadNavexPlanId() =>
+            DalamudServices.PluginInterface.GetIpcSubscriber<ulong>("Navex.Move.CurrentPlanID").InvokeFunc();
 
-        public bool PendingRoute => Read<bool>("SimpleMove.PathfindInProgress") ||
-            Read<bool>("Nav.PathfindInProgress") || Read<int>("Nav.PathfindNumQueued") != 0;
+        private static bool HasNavexProvider()
+        {
+            if (!Nav.IsPluginEnabled()) return false;
+            var ready = DalamudServices.PluginInterface.GetIpcSubscriber<bool>("Navex.Nav.IsReady");
+            var plan = DalamudServices.PluginInterface.GetIpcSubscriber<ulong>("Navex.Move.CurrentPlanID");
+            return ready.HasFunction && plan.HasFunction;
+        }
+
+        public bool PendingRoute
+        {
+            get
+            {
+                if (Nav.IsNavPathfindInProgress) return true;
+                ulong id = ReadNavexPlanId();
+                return id != 0 && NavexIPC.GetPlanInfo(id).State == NavexIPC.PlanState.Planning;
+            }
+        }
         public bool InsideArena(Vector2 p, float inset = 1.5f) => ArenaMath.Inside(p, inset);
         public bool CanWalk
         {
@@ -732,26 +747,48 @@ public sealed class BozjaDuo : OmniModuleBase
             {
                 try
                 {
-                    return Nav.IsPluginEnabled(false) && Read<bool>("Path.GetMovementAllowed") &&
-                        !PendingRoute && Read<int>("Path.NumWaypoints") == 0 &&
+                    return HasNavexProvider() && Nav.IsPathfindMovementAllowed &&
+                        !PendingRoute && Nav.PathWayPointCount == 0 &&
                         CurrentPath is { Count: 0 };
                 }
                 catch { return false; }
             }
         }
 
-        public void Walk(Vector3 point) => Nav.PathfindWithPath([point], false);
+        // Explicit 0.25f tolerance matches vnavmesh default and stays below ArrivalSquared (0.35f).
+        public void Walk(Vector3 point) => Nav.PathfindWithPath([point], false, 0.25f);
         public IReadOnlyList<Vector3>? CurrentPath
         {
             get
             {
                 try
                 {
-                    bool running = Read<bool>("Path.IsRunning");
-                    var path = Read<List<Vector3>>("Path.ListWaypoints");
-                    if (path != null && running == (path.Count != 0)) return path;
-                    ContactTrace($"path-read inconsistent running={running} count={path?.Count ?? -1}");
-                    return null;
+                    if (!HasNavexProvider()) return null;
+                    if (Nav.IsCustomPathRunning)
+                    {
+                        var custom = Nav.PathfindWayPoints;
+                        if (custom.Count != 0) return custom;
+                        ContactTrace("path-read inconsistent custom-running count=0");
+                        return null;
+                    }
+                    ulong planId = ReadNavexPlanId();
+                    if (planId != 0)
+                    {
+                        var info = NavexIPC.GetPlanInfo(planId);
+                        if (info.State is NavexIPC.PlanState.Planning or NavexIPC.PlanState.Ready
+                            or NavexIPC.PlanState.Moving or NavexIPC.PlanState.Paused)
+                        {
+                            if (info.Waypoints.Count != 0) return info.Waypoints;
+                            ContactTrace($"path-read inconsistent navex state={info.State} count=0");
+                            return null;
+                        }
+                    }
+                    if (Nav.IsPathfindRunning || Nav.PathWayPointCount != 0)
+                    {
+                        ContactTrace($"path-read inconsistent running={Nav.IsPathfindRunning} count={Nav.PathWayPointCount}");
+                        return null;
+                    }
+                    return Array.Empty<Vector3>();
                 }
                 catch (Exception ex) { ContactTrace($"path-read failure={ex.GetType().Name}"); return null; }
             }
@@ -9281,8 +9318,8 @@ public sealed class BozjaDuo : OmniModuleBase
             ["AutoQteOff"]="接刀自动连按需开启 DR「自动完成动态演练」。",
             ["AutoQteNoDr"]="接刀自动连按需加载 DR 并开启「自动完成动态演练」。",
             ["AutoQteUnknown"]="未读到 DR 设置，接刀前请检查「自动完成动态演练」。",
-            ["NoNav"]="请启用国服 vnavmesh 并允许移动。",
-            ["DuplicateNav"]="请只保留一个国服 vnavmesh。",
+            ["NoNav"]="请启用 Navex 并允许移动。",
+            ["DuplicateNav"]="请只保留一个 Navex。",
             ["NeedBmr"]="当前战斗设置需要 BossModReborn。",
             ["AliasOff"]="使用小队频道前，请关闭 DR「自定义命令别名」。",
             ["AliasCheck"]="未读到 DR 指令别名状态，暂时无法使用小队频道。",
@@ -10814,7 +10851,7 @@ public sealed class BozjaDuo : OmniModuleBase
     }
 #endif
 
-    private const string Revision = "1.1.0.52";
+    private const string Revision = "1.1.0.53";
     private sealed partial class Session(Settings config)
     {
         private readonly long generation = Random.Shared.NextInt64(1,long.MaxValue);
@@ -11583,7 +11620,7 @@ public sealed class BozjaDuo : OmniModuleBase
             if(!MovementReady(ExternalRotation && LocalMovement)){Halt(MovementNotice);return;}
 #endif
             if(!combat.Probe(config.Preset??"",out string why)){Halt(why);return;}
-            if(!Nav.IsPluginEnabled(false)){Halt("请先启用 vnavmesh");return;}
+            if(!Nav.IsPluginEnabled()){Halt("请先启用 Navex");return;}
 #if !BOZJA_CHECKS && !BOZJA_HOST_TEST
             }
 #endif
@@ -13683,7 +13720,7 @@ public sealed class BozjaDuo : OmniModuleBase
             combat.OutputOnly=config.Move(actor);
 #endif
             if(!combat.Probe(config.Preset??"",out var why)){Log(Message=why,true);return;}
-            if(!Nav.IsPluginEnabled(false)){Log(Message="请先开启 vnavmesh",true);return;}
+            if(!Nav.IsPluginEnabled()){Log(Message="请先开启 Navex",true);return;}
             Round.Leave();
             jobAtStart=InventoryPort.Job;bound=Party;lastReported=false;pendingStart=false;
             pulls=0;completed=0;confirmedEnd=false;queued=false;epochs=settledEpochs=[];
@@ -14839,7 +14876,7 @@ public sealed class BozjaDuo : OmniModuleBase
     {
         private long next;
         private bool? dr, qte, leave, repair, commence, treasures, aliases;
-        private bool? bmr, original, nav, switcher;
+        private bool? bmr, original, nav;
         private bool duplicate;
         private static bool? DR(string module)
         {
@@ -14870,21 +14907,21 @@ public sealed class BozjaDuo : OmniModuleBase
             long now=Environment.TickCount64;
             if(now<next)return;
             next=now+2500;
-            dr=bmr=original=nav=switcher=qte=leave=repair=commence=treasures=aliases=null;
+            dr=bmr=original=nav=qte=leave=repair=commence=treasures=aliases=null;
             duplicate=false;
             try
             {
-                bool daily=false,other=false,cn=false;
+                bool daily=false,other=false,hasNav=false;
                 int paths=0;
                 foreach(var p in DalamudServices.PluginInterface.InstalledPlugins)
                 {
                     if(!p.IsLoaded)continue;
                     daily|=p.InternalName=="DailyRoutines";
                     other|=p.InternalName=="BossMod";
-                    if(PluginDependencies.IsVnavmeshCN(p)){paths++;cn=true;}
-                    else if(PluginDependencies.IsOriginalVnavmesh(p))paths++;
+                    if(string.Equals(p.InternalName,Nav.INTERNAL_NAME,StringComparison.OrdinalIgnoreCase)){paths++;hasNav=true;}
                 }
-                dr=daily;original=other;nav=cn && paths==1;duplicate=paths>1;
+                bool ipcReady=hasNav && DalamudServices.PluginInterface.GetIpcSubscriber<bool>("Navex.Nav.IsReady").HasFunction;
+                dr=daily;original=other;nav=ipcReady && paths==1;duplicate=paths>1;
             }
             catch(Exception){ }
             if(dr!=false)
@@ -14895,7 +14932,6 @@ public sealed class BozjaDuo : OmniModuleBase
                 if(qte!=null)dr=true;
             }
             try{bmr=PluginDependencies.IsBossModRebornEnabled();}catch(Exception){ }
-            try{switcher=PluginDependencies.IsAutoSwitchVnavmeshEnabled();}catch(Exception){ }
         }
         internal void Home(BozjaDuo owner,Role role,bool party,bool needBmr)
         {
@@ -14922,7 +14958,7 @@ public sealed class BozjaDuo : OmniModuleBase
             Refresh();
             string State(bool? value)=>owner.L(value==true?"DrOn":value==false?"DrOff":"DrUnknown");
             string Item(string key,bool? state)=>owner.L(key)+" "+State(state);
-            ImGui.TextWrapped("vnavmesh CN   "+State(nav)+"    ·    "+Item("NavAuto",switcher));
+            ImGui.TextWrapped("Navex   "+State(nav));
             ImGui.TextWrapped("BossModReborn   "+(useRotation || useAi?State(bmr):owner.L("BmrOptional")));
             if(!string.IsNullOrWhiteSpace(wear))ImGui.TextWrapped(wear);
             ImGui.Spacing();
@@ -15562,11 +15598,9 @@ public sealed class BozjaDuo : OmniModuleBase
                 return Result.Waiting;
             }
             if (!query.IsCompleted) return Result.Waiting;
-            if (!query.IsCompletedSuccessfully || query.Result is not { Count: >= 2 and <= 256 } path ||
+            if (!query.IsCompletedSuccessfully || query.Result is not { Count: >= 1 and <= 256 } path ||
                 Vector3.DistanceSquared(origin, here) > 1 || path.Any(p => !Finite(p)) ||
-                Vector3.DistanceSquared(path[^1], target) > 6.25f ||
-                Vector3.DistanceSquared(path[^2], path[^1]) > 6.25f ||
-                Vector3.DistanceSquared(path[^2], target) > 6.25f)
+                Vector3.DistanceSquared(path[^1], target) > 6.25f)
                 return End("步行路线无效或角色已移动。", false, out why);
             float length = 0;
             var prev = here;
@@ -15577,9 +15611,8 @@ public sealed class BozjaDuo : OmniModuleBase
                 return End("步行路线或授权已变化。", false, out why);
             token?.Dispose();
             token = null;
-            // Upstream appends the requested endpoint even after a partial query.
-            // Follow only the computed points and never the synthetic last segment.
-            var route = path.GetRange(0, path.Count - 1);
+            // Navex returns only computed step endpoints without a synthetic final segment.
+            var route = new List<Vector3>(path);
             var mark = route[^1];
             mark.Y = BitConverter.Int32BitsToSingle(BitConverter.SingleToInt32Bits(mark.Y) +
                 1 + (Interlocked.Increment(ref serial) & 8191));
@@ -15594,7 +15627,7 @@ public sealed class BozjaDuo : OmniModuleBase
             progressUntil = now + 5000;
             deadline = now + 45000;
             sent = true;
-            try { Nav.PathfindWithPath(route, false); }
+            try { Nav.PathfindWithPath(route, false, 0.25f); }
             finally { Track(true); }
             if (!claimed || cancelled) return End("未确认本次步行路径，未重发。", false, out why);
             return Result.Waiting;
