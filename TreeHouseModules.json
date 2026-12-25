@@ -21,15 +21,15 @@
       "InternalName": "CraftThousand",
       "Author": "fire",
       "RepositoryURL": "https://github.com/DCritHitFireIV/OmniModules",
-      "Version": "1.0.0.9",
+      "Version": "1.0.0.10",
       "ApiVersion": 1,
       "MinimumOmniVersion": "1.2.2.6",
       "File": "Modules/CraftThousand.cs",
-      "Sha256": "C7AB60D345C801A9309CEC0201D82ACA6BC052F1DD31D61B632204D157CA810C",
+      "Sha256": "8948A16617A49B75BE22CF69D79445AEF4155807BCC3DFEE0F6D38EDA3F9D222",
       "Localization": {
         "Source": {
           "Title": "生产职业流光系列肝武及若干成就自动",
-          "Description": "八个生产职业 1–100 级共 80 档制作次数成就。先看商店采购明细与总价，再按档、职业或整单制作。碎晶、水晶和非店售材料自备。"
+          "Description": "八个生产职业 1–100 级共 80 档制作次数成就。先看分档费用，再按档、职业或整单制作。可选本服交易板与商店比价或仅商店。"
         }
       }
     }

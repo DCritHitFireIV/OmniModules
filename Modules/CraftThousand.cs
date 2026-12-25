@@ -1,4 +1,4 @@
-// CraftThousand 1.0.0-k9 | Omni Toolbox API 1 | 生产职业流光系列肝武及若干成就自动
+// CraftThousand 1.0.0-k10 | Omni Toolbox API 1 | 生产职业流光系列肝武及若干成就自动
 #nullable enable
 using System;
 using System.Collections.Generic;
@@ -336,6 +336,7 @@ public sealed class CraftThousand : OmniModuleBase
         internal bool Vendors = true;
         internal bool ReadMarks;
         internal readonly LongPlan.SourceData LongStudy=new();
+        internal bool CompareShelves;
         internal Dictionary<uint, int> JobNeed = new();
         // Snapshot from a complete all-job use graph. Only the last open
         // achievement mark may use this tie-break, never a manual selection.
@@ -1373,6 +1374,2447 @@ public sealed class CraftThousand : OmniModuleBase
     }
 
 // Read-only. Job achievement counters, not inventory deltas, define the checkpoint.
+    internal static class TradeCandidates
+    {
+        internal static readonly uint[] RecipeIds=
+        [
+            1023u,1009u,1010u,1016u, // 刻木匠 1-10
+            1037u,2864u,1040u,1043u, // 刻木匠 11-20
+            1047u,1056u,1064u,1052u, // 刻木匠 21-30
+            1069u,1083u,1074u,1071u, // 刻木匠 31-40
+            1092u,1522u,1087u,1520u, // 刻木匠 41-50
+            2195u,2240u,2242u,2241u, // 刻木匠 51-60
+            3608u,3609u,3610u,3611u, // 刻木匠 61-70
+            3812u,3813u,3814u,3815u, // 刻木匠 71-80
+            5296u,5297u,5298u,5299u, // 刻木匠 81-90
+            5623u,5624u,5625u,5626u, // 刻木匠 91-100
+            5u,2u,4u,22u, // 锻铁匠 1-10
+            1587u,29u,49u,54u, // 锻铁匠 11-20
+            1588u,70u,66u,2078u, // 锻铁匠 21-30
+            135u,124u,114u,2082u, // 锻铁匠 31-40
+            155u,153u,151u,157u, // 锻铁匠 41-50
+            2336u,2337u,2331u,2333u, // 锻铁匠 51-60
+            3614u,3617u,3620u,3623u, // 锻铁匠 61-70
+            3817u,3818u,3819u,3820u, // 锻铁匠 71-80
+            5301u,5302u,5303u,5304u, // 锻铁匠 81-90
+            5628u,5629u,5630u,5631u, // 锻铁匠 91-100
+            172u,174u,175u,177u, // 铸甲匠 1-10
+            191u,185u,196u,201u, // 铸甲匠 11-20
+            228u,218u,235u,236u, // 铸甲匠 21-30
+            263u,265u,260u,250u, // 铸甲匠 31-40
+            279u,273u,1242u,270u, // 铸甲匠 41-50
+            2825u,2826u,2403u,2405u, // 铸甲匠 51-60
+            3615u,3618u,3621u,3624u, // 铸甲匠 61-70
+            3822u,3823u,3824u,3825u, // 铸甲匠 71-80
+            5306u,5307u,5308u,5309u, // 铸甲匠 81-90
+            5633u,5634u,5635u,5636u, // 铸甲匠 91-100
+            666u,679u,665u,671u, // 雕金匠 1-10
+            684u,685u,686u,689u, // 雕金匠 11-20
+            718u,719u,720u,722u, // 雕金匠 21-30
+            773u,774u,775u,776u, // 雕金匠 31-40
+            832u,833u,834u,835u,836u,837u, // 雕金匠 41-50
+            2541u,2542u,2544u,2536u, // 雕金匠 51-60
+            3649u,3628u,3629u,3630u, // 雕金匠 61-70
+            3838u,3839u,3827u,3828u, // 雕金匠 71-80
+            5316u,5317u,5312u,5313u, // 雕金匠 81-90
+            5638u,5641u,5639u,5640u, // 雕金匠 91-100
+            322u,303u,304u,305u, // 制革匠 1-10
+            353u,350u,346u,348u, // 制革匠 11-20
+            383u,1579u,388u,371u, // 制革匠 21-30
+            406u,421u,413u,416u, // 制革匠 31-40
+            1289u,1295u,439u,440u, // 制革匠 41-50
+            2653u,2654u,2655u,2656u, // 制革匠 51-60
+            3644u,3645u,3646u,3647u, // 制革匠 61-70
+            3840u,3841u,3842u,3843u, // 制革匠 71-80
+            5318u,5319u,5320u,5321u, // 制革匠 81-90
+            5643u,5644u,5645u,5646u, // 制革匠 91-100
+            465u,483u,466u,470u, // 裁衣匠 1-10
+            511u,1594u,503u,512u, // 裁衣匠 11-20
+            547u,553u,564u,544u, // 裁衣匠 21-30
+            587u,608u,613u,1595u, // 裁衣匠 31-40
+            1596u,640u,622u,625u, // 裁衣匠 41-50
+            2753u,2752u,2754u,2756u, // 裁衣匠 51-60
+            3636u,3640u,3635u,3637u, // 裁衣匠 61-70
+            3846u,3850u,3854u,3845u, // 裁衣匠 71-80
+            5323u,5325u,5326u,5327u, // 裁衣匠 81-90
+            5648u,5649u,5650u,5652u, // 裁衣匠 91-100
+            1101u,1110u,1113u,1114u, // 炼金术士 1-10
+            1129u,1127u,1584u,1121u, // 炼金术士 11-20
+            1147u,1150u,1143u,1141u, // 炼金术士 21-30
+            1169u,1156u,1153u,1157u, // 炼金术士 31-40
+            1540u,1172u,1178u,1548u, // 炼金术士 41-50
+            2779u,2780u,2776u,2759u, // 炼金术士 51-60
+            3607u,3605u,3604u,3602u, // 炼金术士 61-70
+            3865u,3864u,3857u,3858u, // 炼金术士 71-80
+            5335u,5328u,5329u,5330u, // 炼金术士 81-90
+            5660u,5661u,5658u,5653u, // 炼金术士 91-100
+            902u,904u,912u,921u, // 烹调师 1-10
+            938u,932u,937u,935u, // 烹调师 11-20
+            954u,952u,971u,1500u, // 烹调师 21-30
+            973u,991u,1502u,983u, // 烹调师 31-40
+            995u,999u,1002u,1006u, // 烹调师 41-50
+            2820u,2819u,2817u,2804u, // 烹调师 51-60
+            3581u,3586u,3585u,3584u, // 烹调师 61-70
+            3877u,3878u,3880u,3881u, // 烹调师 71-80
+            5282u,5283u,5284u,5285u, // 烹调师 81-90
+            5588u,5589u,5590u,5591u, // 烹调师 91-100
+        ];
+        internal static readonly Dictionary<uint,Pattern> Rows=new()
+        {
+            [1023u]=new(1023u,8u,5364u,1,10,[new(5383u,3),new(4u,1)]),
+            [1009u]=new(1009u,8u,3742u,1,1,[new(5361u,1),new(4u,1),new(3u,1)]),
+            [1010u]=new(1010u,8u,1891u,1,2,[new(5361u,1),new(5333u,1),new(4u,1),new(3u,1)]),
+            [1016u]=new(1016u,8u,1996u,1,6,[new(5361u,1),new(5470u,1),new(4u,1),new(3u,1)]),
+            [1037u]=new(1037u,8u,5367u,1,16,[new(5385u,3),new(4u,1)]),
+            [2864u]=new(2864u,8u,14181u,1,20,[new(5341u,1),new(5385u,1),new(4u,1)]),
+            [1040u]=new(1040u,8u,2000u,1,18,[new(5367u,1),new(5471u,1),new(4u,1),new(3u,1)]),
+            [1043u]=new(1043u,8u,2002u,1,19,[new(5367u,1),new(5492u,1),new(4u,1),new(3u,1)]),
+            [1047u]=new(1047u,8u,5368u,1,21,[new(5386u,3),new(4u,2)]),
+            [1056u]=new(1056u,8u,5371u,1,25,[new(5388u,3),new(4u,2)]),
+            [1064u]=new(1064u,8u,2015u,1,29,[new(5371u,1),new(5471u,1),new(4u,3),new(3u,2)]),
+            [1052u]=new(1052u,8u,2460u,1,23,[new(5367u,2),new(5092u,2),new(4u,2),new(3u,1)]),
+            [1069u]=new(1069u,8u,5373u,1,32,[new(5390u,3),new(4u,3)]),
+            [1083u]=new(1083u,8u,5374u,1,39,[new(5391u,3),new(4u,5)]),
+            [1074u]=new(1074u,8u,1637u,1,34,[new(5371u,1),new(5125u,2),new(4u,4),new(3u,3)]),
+            [1071u]=new(1071u,8u,2462u,1,33,[new(5371u,2),new(5093u,2),new(4u,4),new(3u,3)]),
+            [1092u]=new(1092u,8u,5376u,1,45,[new(5393u,3),new(4u,6)]),
+            [1522u]=new(1522u,8u,2465u,1,45,[new(5376u,2),new(5094u,2),new(4u,6),new(3u,5)]),
+            [1087u]=new(1087u,8u,1650u,1,41,[new(5373u,1),new(5125u,3),new(5360u,1),new(4u,5),new(3u,4)]),
+            [1520u]=new(1520u,8u,2030u,1,42,[new(5414u,1),new(5125u,1),new(5494u,1),new(4u,5),new(3u,5)]),
+            [2195u]=new(2195u,8u,5366u,1,51,[new(5384u,5),new(10u,3)]),
+            [2240u]=new(2240u,8u,12581u,1,54,[new(12578u,5),new(10u,4)]),
+            [2242u]=new(2242u,8u,12583u,1,58,[new(12579u,5),new(10u,5)]),
+            [2241u]=new(2241u,8u,12582u,1,56,[new(12581u,1),new(12605u,2),new(10u,5)]),
+            [3608u]=new(3608u,8u,19925u,1,61,[new(19930u,4),new(10u,3)]),
+            [3609u]=new(3609u,8u,19926u,1,62,[new(19931u,4),new(10u,3)]),
+            [3610u]=new(3610u,8u,5372u,1,64,[new(5389u,4),new(10u,4)]),
+            [3611u]=new(3611u,8u,19927u,1,66,[new(19932u,4),new(10u,5)]),
+            [3812u]=new(3812u,8u,27689u,1,71,[new(27683u,4),new(10u,6)]),
+            [3813u]=new(3813u,8u,27690u,1,72,[new(27684u,4),new(10u,6)]),
+            [3814u]=new(3814u,8u,27691u,1,74,[new(27685u,4),new(10u,7)]),
+            [3815u]=new(3815u,8u,27692u,1,76,[new(27686u,4),new(10u,7)]),
+            [5296u]=new(5296u,8u,36196u,1,81,[new(36190u,5),new(10u,8)]),
+            [5297u]=new(5297u,8u,36197u,1,82,[new(36191u,5),new(10u,8)]),
+            [5298u]=new(5298u,8u,36198u,1,84,[new(36192u,5),new(10u,8)]),
+            [5299u]=new(5299u,8u,36199u,1,86,[new(36193u,5),new(10u,8)]),
+            [5623u]=new(5623u,8u,44019u,1,91,[new(44014u,5),new(10u,8)]),
+            [5624u]=new(5624u,8u,44020u,1,92,[new(44015u,5),new(10u,8)]),
+            [5625u]=new(5625u,8u,44021u,1,94,[new(44016u,5),new(10u,8)]),
+            [5626u]=new(5626u,8u,44022u,1,96,[new(44017u,5),new(10u,8)]),
+            [5u]=new(5u,9u,5091u,1,3,[new(5056u,1),new(2u,1)]),
+            [2u]=new(2u,9u,2546u,1,1,[new(5056u,1),new(5361u,1),new(2u,1),new(5u,1)]),
+            [4u]=new(4u,9u,2355u,1,2,[new(5056u,2),new(5275u,1),new(2u,1),new(5u,1)]),
+            [22u]=new(22u,9u,2356u,1,10,[new(5056u,2),new(5276u,1),new(2u,1),new(5u,1)]),
+            [1587u]=new(1587u,9u,7018u,1,16,[new(5057u,1),new(2u,1)]),
+            [29u]=new(29u,9u,2368u,1,11,[new(5056u,1),new(5364u,1),new(2u,1),new(5u,1)]),
+            [49u]=new(49u,9u,2548u,1,17,[new(5057u,1),new(5364u,1),new(2u,1),new(5u,1)]),
+            [54u]=new(54u,9u,2370u,1,18,[new(5057u,1),new(5367u,1),new(2u,1),new(5u,1)]),
+            [1588u]=new(1588u,9u,7019u,1,27,[new(5058u,1),new(2u,3)]),
+            [70u]=new(70u,9u,2371u,1,21,[new(5057u,1),new(5368u,1),new(2u,2),new(5u,1)]),
+            [66u]=new(66u,9u,2484u,1,21,[new(5057u,2),new(5367u,1),new(2u,2),new(5u,1)]),
+            [2078u]=new(2078u,9u,9193u,1,26,[new(5058u,2),new(5368u,1),new(2u,2),new(5u,2)]),
+            [135u]=new(135u,9u,5065u,1,38,[new(5114u,3),new(2u,4)]),
+            [124u]=new(124u,9u,2552u,1,33,[new(5058u,1),new(5373u,1),new(2u,4),new(5u,3)]),
+            [114u]=new(114u,9u,2487u,1,32,[new(5058u,2),new(5371u,1),new(2u,3),new(5u,3)]),
+            [2082u]=new(2082u,9u,8666u,1,38,[new(5065u,2),new(5373u,1),new(2u,4),new(5u,4)]),
+            [155u]=new(155u,9u,5094u,1,43,[new(5059u,1),new(2u,5)]),
+            [153u]=new(153u,9u,5059u,1,42,[new(5116u,2),new(5111u,1),new(2u,5)]),
+            [151u]=new(151u,9u,2490u,1,41,[new(5065u,2),new(5374u,1),new(2u,5),new(5u,4)]),
+            [157u]=new(157u,9u,1723u,1,42,[new(5059u,2),new(5282u,1),new(2u,5),new(5u,5)]),
+            [2336u]=new(2336u,9u,12529u,1,54,[new(12524u,1),new(8u,4)]),
+            [2337u]=new(2337u,9u,12530u,1,58,[new(12526u,1),new(8u,5)]),
+            [2331u]=new(2331u,9u,12519u,1,52,[new(12534u,4),new(12518u,1),new(8u,3)]),
+            [2333u]=new(2333u,9u,12525u,1,56,[new(12539u,4),new(12524u,1),new(8u,5)]),
+            [3614u]=new(3614u,9u,19939u,1,61,[new(19950u,4),new(5111u,1),new(8u,3)]),
+            [3617u]=new(3617u,9u,19941u,1,62,[new(19951u,4),new(19939u,1),new(8u,3)]),
+            [3620u]=new(3620u,9u,19943u,1,64,[new(19953u,4),new(5111u,1),new(8u,4)]),
+            [3623u]=new(3623u,9u,19945u,1,66,[new(19955u,4),new(19943u,1),new(8u,5)]),
+            [3817u]=new(3817u,9u,27706u,1,71,[new(27696u,4),new(5106u,1),new(8u,6)]),
+            [3818u]=new(3818u,9u,27708u,1,72,[new(27697u,4),new(5106u,1),new(8u,6)]),
+            [3819u]=new(3819u,9u,27711u,1,74,[new(27698u,4),new(5232u,1),new(8u,7)]),
+            [3820u]=new(3820u,9u,27713u,1,76,[new(27701u,4),new(12537u,1),new(8u,7)]),
+            [5301u]=new(5301u,9u,36168u,1,81,[new(36162u,5),new(5113u,1),new(8u,8)]),
+            [5302u]=new(5302u,9u,36169u,1,82,[new(36163u,5),new(5113u,1),new(8u,8)]),
+            [5303u]=new(5303u,9u,36170u,1,84,[new(36164u,5),new(5107u,1),new(8u,8)]),
+            [5304u]=new(5304u,9u,36171u,1,86,[new(36165u,5),new(19957u,1),new(8u,8)]),
+            [5628u]=new(5628u,9u,43997u,1,91,[new(43992u,5),new(19957u,1),new(8u,8)]),
+            [5629u]=new(5629u,9u,43998u,1,92,[new(43993u,5),new(36163u,1),new(8u,8)]),
+            [5630u]=new(5630u,9u,43999u,1,94,[new(43994u,5),new(5116u,1),new(8u,8)]),
+            [5631u]=new(5631u,9u,44000u,1,96,[new(43995u,5),new(27696u,1),new(8u,8)]),
+            [172u]=new(172u,10u,5081u,1,2,[new(5056u,1),new(3u,1)]),
+            [174u]=new(174u,10u,2468u,1,3,[new(5071u,1),new(5091u,1),new(3u,1),new(5u,1)]),
+            [175u]=new(175u,10u,2494u,1,4,[new(5071u,1),new(5361u,1),new(3u,1),new(5u,1)]),
+            [177u]=new(177u,10u,3011u,1,6,[new(5081u,3),new(5324u,1),new(3u,1),new(5u,1)]),
+            [191u]=new(191u,10u,5092u,1,14,[new(5057u,1),new(3u,1)]),
+            [185u]=new(185u,10u,2495u,1,11,[new(5071u,1),new(5364u,1),new(3u,1),new(5u,1)]),
+            [196u]=new(196u,10u,2496u,1,15,[new(5072u,1),new(5364u,1),new(3u,1),new(5u,1)]),
+            [201u]=new(201u,10u,2471u,1,18,[new(5072u,1),new(5091u,1),new(3u,1),new(5u,1)]),
+            [228u]=new(228u,10u,5093u,1,27,[new(5058u,1),new(3u,3)]),
+            [218u]=new(218u,10u,2498u,1,23,[new(5072u,1),new(5368u,1),new(3u,2),new(5u,1)]),
+            [235u]=new(235u,10u,2474u,1,29,[new(5073u,1),new(5093u,1),new(3u,3),new(5u,2)]),
+            [236u]=new(236u,10u,2500u,1,29,[new(5073u,1),new(5367u,1),new(3u,3),new(5u,2)]),
+            [263u]=new(263u,10u,5099u,1,37,[new(5065u,1),new(3u,4)]),
+            [265u]=new(265u,10u,5079u,1,38,[new(5065u,2),new(3u,4)]),
+            [260u]=new(260u,10u,5065u,1,36,[new(5114u,3),new(3u,4)]),
+            [250u]=new(250u,10u,2501u,1,33,[new(5073u,1),new(5371u,1),new(3u,4),new(5u,3)]),
+            [279u]=new(279u,10u,5084u,1,43,[new(5059u,1),new(3u,5)]),
+            [273u]=new(273u,10u,5059u,1,42,[new(5116u,2),new(5111u,1),new(3u,5)]),
+            [1242u]=new(1242u,10u,3649u,1,43,[new(5079u,3),new(5089u,1),new(3u,5),new(5u,5)]),
+            [270u]=new(270u,10u,2817u,1,41,[new(5073u,1),new(5079u,1),new(5099u,1),new(5065u,1),new(3u,5),new(5u,4)]),
+            [2825u]=new(2825u,10u,12529u,1,54,[new(12524u,1),new(9u,4)]),
+            [2826u]=new(2826u,10u,12530u,1,58,[new(12526u,1),new(9u,5)]),
+            [2403u]=new(2403u,10u,12519u,1,52,[new(12534u,4),new(12518u,1),new(9u,3)]),
+            [2405u]=new(2405u,10u,12525u,1,56,[new(12539u,4),new(12524u,1),new(9u,5)]),
+            [3615u]=new(3615u,10u,19939u,1,61,[new(19950u,4),new(5111u,1),new(9u,3)]),
+            [3618u]=new(3618u,10u,19941u,1,62,[new(19951u,4),new(19939u,1),new(9u,3)]),
+            [3621u]=new(3621u,10u,19943u,1,64,[new(19953u,4),new(5111u,1),new(9u,4)]),
+            [3624u]=new(3624u,10u,19945u,1,66,[new(19955u,4),new(19943u,1),new(9u,5)]),
+            [3822u]=new(3822u,10u,27706u,1,71,[new(27696u,4),new(5106u,1),new(9u,6)]),
+            [3823u]=new(3823u,10u,27708u,1,72,[new(27697u,4),new(5106u,1),new(9u,6)]),
+            [3824u]=new(3824u,10u,27711u,1,74,[new(27698u,4),new(5232u,1),new(9u,7)]),
+            [3825u]=new(3825u,10u,27713u,1,76,[new(27701u,4),new(12537u,1),new(9u,7)]),
+            [5306u]=new(5306u,10u,36168u,1,81,[new(36162u,5),new(5113u,1),new(9u,8)]),
+            [5307u]=new(5307u,10u,36169u,1,82,[new(36163u,5),new(5113u,1),new(9u,8)]),
+            [5308u]=new(5308u,10u,36170u,1,84,[new(36164u,5),new(5107u,1),new(9u,8)]),
+            [5309u]=new(5309u,10u,36171u,1,86,[new(36165u,5),new(19957u,1),new(9u,8)]),
+            [5633u]=new(5633u,10u,43997u,1,91,[new(43992u,5),new(19957u,1),new(9u,8)]),
+            [5634u]=new(5634u,10u,43998u,1,92,[new(43993u,5),new(36163u,1),new(9u,8)]),
+            [5635u]=new(5635u,10u,43999u,1,94,[new(43994u,5),new(5116u,1),new(9u,8)]),
+            [5636u]=new(5636u,10u,44000u,1,96,[new(43995u,5),new(27696u,1),new(9u,8)]),
+            [666u]=new(666u,11u,5086u,1,4,[new(5062u,1),new(4u,1)]),
+            [679u]=new(679u,11u,4093u,1,10,[new(5433u,3),new(4u,1),new(2u,1)]),
+            [665u]=new(665u,11u,2056u,1,3,[new(5197u,1),new(5432u,1),new(4u,1),new(2u,1)]),
+            [671u]=new(671u,11u,4197u,1,6,[new(5062u,1),new(5258u,1),new(4u,1),new(2u,1)]),
+            [684u]=new(684u,11u,5169u,1,13,[new(5128u,1),new(4u,1)]),
+            [685u]=new(685u,11u,5170u,1,13,[new(5129u,1),new(4u,1)]),
+            [686u]=new(686u,11u,5173u,1,13,[new(5132u,1),new(4u,1)]),
+            [689u]=new(689u,11u,5172u,1,14,[new(5131u,1),new(4u,1)]),
+            [718u]=new(718u,11u,5199u,1,22,[new(5153u,1),new(4u,2)]),
+            [719u]=new(719u,11u,5203u,1,22,[new(5157u,1),new(4u,2)]),
+            [720u]=new(720u,11u,5202u,1,22,[new(5156u,1),new(4u,2)]),
+            [722u]=new(722u,11u,5201u,1,23,[new(5155u,1),new(4u,2)]),
+            [773u]=new(773u,11u,5180u,1,32,[new(5139u,1),new(4u,3)]),
+            [774u]=new(774u,11u,5179u,1,32,[new(5138u,1),new(4u,3)]),
+            [775u]=new(775u,11u,5175u,1,32,[new(5134u,1),new(4u,3)]),
+            [776u]=new(776u,11u,5176u,1,32,[new(5135u,1),new(4u,3)]),
+            [832u]=new(832u,11u,5184u,1,41,[new(5143u,1),new(4u,5)]),
+            [833u]=new(833u,11u,5182u,1,41,[new(5141u,1),new(4u,5)]),
+            [834u]=new(834u,11u,5185u,1,41,[new(5144u,1),new(4u,5)]),
+            [835u]=new(835u,11u,5186u,1,41,[new(5145u,1),new(4u,5)]),
+            [836u]=new(836u,11u,5183u,1,41,[new(5142u,1),new(4u,5)]),
+            [837u]=new(837u,11u,5181u,1,41,[new(5140u,1),new(4u,5)]),
+            [2541u]=new(2541u,11u,12561u,1,56,[new(12539u,3),new(10u,5)]),
+            [2542u]=new(2542u,11u,12644u,1,59,[new(12522u,1),new(12561u,1),new(10u,5),new(8u,5)]),
+            [2544u]=new(2544u,11u,12707u,1,60,[new(12526u,1),new(12561u,1),new(10u,6),new(8u,5)]),
+            [2536u]=new(2536u,11u,12546u,1,56,[new(12556u,3),new(12561u,1),new(10u,5)]),
+            [3649u]=new(3649u,11u,20008u,1,61,[new(20007u,3),new(10u,3)]),
+            [3628u]=new(3628u,11u,19962u,1,61,[new(19968u,3),new(5232u,1),new(10u,3)]),
+            [3629u]=new(3629u,11u,19963u,1,62,[new(19969u,3),new(5232u,1),new(10u,3)]),
+            [3630u]=new(3630u,11u,19964u,1,64,[new(19970u,3),new(5232u,1),new(10u,4)]),
+            [3838u]=new(3838u,11u,27802u,1,71,[new(27801u,3),new(10u,6)]),
+            [3839u]=new(3839u,11u,27804u,1,76,[new(27803u,3),new(10u,7)]),
+            [3827u]=new(3827u,11u,27707u,1,71,[new(27696u,4),new(5118u,1),new(10u,6)]),
+            [3828u]=new(3828u,11u,27709u,1,72,[new(27697u,4),new(5118u,1),new(10u,6)]),
+            [5316u]=new(5316u,11u,36188u,1,81,[new(36180u,4),new(10u,8)]),
+            [5317u]=new(5317u,11u,36189u,1,86,[new(36181u,4),new(10u,8)]),
+            [5312u]=new(5312u,11u,36183u,1,82,[new(36175u,5),new(5107u,1),new(10u,8)]),
+            [5313u]=new(5313u,11u,36184u,1,84,[new(36176u,5),new(5110u,1),new(10u,8)]),
+            [5638u]=new(5638u,11u,44008u,1,91,[new(44002u,5),new(36162u,1),new(10u,8)]),
+            [5641u]=new(5641u,11u,44011u,1,96,[new(44005u,5),new(27697u,1),new(10u,8)]),
+            [5639u]=new(5639u,11u,44009u,1,92,[new(44003u,3),new(36189u,1),new(10u,8)]),
+            [5640u]=new(5640u,11u,44010u,1,94,[new(44004u,3),new(36189u,1),new(10u,8)]),
+            [322u]=new(322u,12u,5276u,1,8,[new(5292u,1),new(5u,1)]),
+            [303u]=new(303u,12u,2631u,1,1,[new(5275u,1),new(5u,1),new(4u,1)]),
+            [304u]=new(304u,12u,3740u,1,2,[new(5275u,1),new(5324u,1),new(5u,1),new(4u,1)]),
+            [305u]=new(305u,12u,3516u,1,2,[new(5275u,1),new(5318u,1),new(5u,1),new(4u,1)]),
+            [353u]=new(353u,12u,5277u,1,17,[new(5296u,1),new(5524u,1),new(5u,1)]),
+            [350u]=new(350u,12u,3547u,1,16,[new(5276u,1),new(5057u,1),new(5u,1),new(4u,1)]),
+            [346u]=new(346u,12u,3542u,1,14,[new(5276u,2),new(5319u,1),new(5u,1),new(4u,1)]),
+            [348u]=new(348u,12u,3546u,1,15,[new(5276u,2),new(5092u,1),new(5u,1),new(4u,1)]),
+            [383u]=new(383u,12u,5280u,1,26,[new(5300u,1),new(5524u,1),new(5u,2)]),
+            [1579u]=new(1579u,12u,3806u,1,24,[new(5277u,1),new(5326u,1),new(5u,2),new(4u,2)]),
+            [388u]=new(388u,12u,3581u,1,27,[new(5277u,1),new(5058u,1),new(5u,3),new(4u,2)]),
+            [371u]=new(371u,12u,3559u,1,22,[new(5277u,2),new(5092u,1),new(5u,2),new(4u,1)]),
+            [406u]=new(406u,12u,5282u,1,33,[new(5303u,1),new(5524u,1),new(5u,4)]),
+            [421u]=new(421u,12u,5284u,1,38,[new(5306u,1),new(5525u,1),new(5u,4)]),
+            [413u]=new(413u,12u,3844u,1,35,[new(5280u,1),new(5327u,1),new(5u,4),new(4u,3)]),
+            [416u]=new(416u,12u,3616u,1,36,[new(5282u,1),new(5058u,1),new(5u,4),new(4u,4)]),
+            [1289u]=new(1289u,12u,5287u,1,43,[new(5314u,1),new(5525u,1),new(11u,1)]),
+            [1295u]=new(1295u,12u,5286u,1,47,[new(5313u,1),new(5525u,1),new(11u,1)]),
+            [439u]=new(439u,12u,5285u,1,41,[new(5310u,1),new(5525u,1),new(5u,5)]),
+            [440u]=new(440u,12u,2270u,1,42,[new(5285u,1),new(5373u,1),new(5099u,1),new(5436u,1),new(5u,5),new(4u,5)]),
+            [2653u]=new(2653u,12u,12562u,1,51,[new(12568u,3),new(12882u,1),new(11u,3)]),
+            [2654u]=new(2654u,12u,12563u,1,52,[new(12569u,3),new(12882u,1),new(11u,3)]),
+            [2655u]=new(2655u,12u,12564u,1,54,[new(12570u,3),new(12578u,1),new(11u,4)]),
+            [2656u]=new(2656u,12u,12565u,1,56,[new(12571u,3),new(12578u,1),new(11u,5)]),
+            [3644u]=new(3644u,12u,19993u,1,61,[new(19999u,3),new(19910u,1),new(11u,3)]),
+            [3645u]=new(3645u,12u,19994u,1,62,[new(20000u,3),new(19910u,1),new(11u,3)]),
+            [3646u]=new(3646u,12u,19995u,1,64,[new(20001u,3),new(19910u,1),new(11u,4)]),
+            [3647u]=new(3647u,12u,19996u,1,66,[new(20002u,3),new(19909u,1),new(11u,5)]),
+            [3840u]=new(3840u,12u,27738u,1,71,[new(27732u,4),new(27817u,1),new(11u,6)]),
+            [3841u]=new(3841u,12u,27739u,1,72,[new(27733u,4),new(27817u,1),new(11u,6)]),
+            [3842u]=new(3842u,12u,27740u,1,74,[new(27734u,4),new(27817u,1),new(11u,7)]),
+            [3843u]=new(3843u,12u,27741u,1,76,[new(27735u,4),new(27817u,1),new(11u,7)]),
+            [5318u]=new(5318u,12u,36247u,1,81,[new(36242u,4),new(27817u,1),new(11u,8)]),
+            [5319u]=new(5319u,12u,36248u,1,82,[new(36243u,4),new(27817u,1),new(11u,8)]),
+            [5320u]=new(5320u,12u,36249u,1,84,[new(36244u,4),new(36241u,1),new(11u,8)]),
+            [5321u]=new(5321u,12u,36250u,1,86,[new(36245u,4),new(36241u,1),new(11u,8)]),
+            [5643u]=new(5643u,12u,44058u,1,91,[new(44053u,4),new(36241u,1),new(11u,8)]),
+            [5644u]=new(5644u,12u,44059u,1,92,[new(44054u,4),new(36241u,1),new(11u,8)]),
+            [5645u]=new(5645u,12u,44060u,1,94,[new(44055u,4),new(36241u,1),new(11u,8)]),
+            [5646u]=new(5646u,12u,44061u,1,96,[new(44056u,4),new(44052u,1),new(11u,8)]),
+            [465u]=new(465u,13u,5324u,1,2,[new(5333u,2),new(6u,1)]),
+            [483u]=new(483u,13u,2652u,1,5,[new(5324u,3),new(6u,1),new(4u,1)]),
+            [466u]=new(466u,13u,3515u,1,2,[new(5324u,1),new(5333u,1),new(6u,1),new(4u,1)]),
+            [470u]=new(470u,13u,2629u,1,3,[new(5324u,1),new(5333u,1),new(5275u,1),new(6u,1),new(4u,1)]),
+            [511u]=new(511u,13u,5325u,1,13,[new(5334u,2),new(6u,1)]),
+            [1594u]=new(1594u,13u,7025u,1,18,[new(5334u,2),new(5333u,1),new(5515u,1),new(6u,1)]),
+            [503u]=new(503u,13u,2658u,1,11,[new(5342u,3),new(6u,1),new(4u,1)]),
+            [512u]=new(512u,13u,2665u,1,13,[new(5325u,3),new(6u,1),new(4u,1)]),
+            [547u]=new(547u,13u,5335u,2,23,[new(5345u,2),new(6u,1)]),
+            [553u]=new(553u,13u,5326u,1,24,[new(5334u,1),new(5335u,1),new(6u,1)]),
+            [564u]=new(564u,13u,2729u,1,26,[new(5326u,3),new(6u,2),new(4u,2)]),
+            [544u]=new(544u,13u,3050u,1,22,[new(5325u,3),new(5334u,2),new(6u,2),new(4u,1)]),
+            [587u]=new(587u,13u,5336u,2,32,[new(5346u,2),new(6u,2)]),
+            [608u]=new(608u,13u,5337u,2,38,[new(5347u,2),new(6u,2)]),
+            [613u]=new(613u,13u,5328u,1,39,[new(5337u,2),new(6u,3)]),
+            [1595u]=new(1595u,13u,7026u,1,36,[new(5336u,2),new(5334u,1),new(5515u,1),new(6u,4)]),
+            [1596u]=new(1596u,13u,7027u,1,42,[new(5347u,2),new(5526u,1),new(5522u,1),new(6u,5)]),
+            [640u]=new(640u,13u,5329u,1,43,[new(5347u,2),new(5349u,1),new(5522u,1),new(6u,5)]),
+            [622u]=new(622u,13u,3413u,1,41,[new(5328u,2),new(5337u,1),new(6u,5),new(4u,4)]),
+            [625u]=new(625u,13u,3415u,1,42,[new(5327u,2),new(5336u,1),new(5282u,1),new(6u,5),new(4u,5)]),
+            [2753u]=new(2753u,13u,12590u,1,54,[new(12595u,2),new(5336u,1),new(12u,2)]),
+            [2752u]=new(2752u,13u,12589u,1,52,[new(12588u,1),new(12604u,2),new(12u,3)]),
+            [2754u]=new(2754u,13u,12591u,1,56,[new(12590u,1),new(12605u,2),new(12u,5)]),
+            [2756u]=new(2756u,13u,12594u,2,51,[new(12597u,3),new(5343u,2),new(12u,1)]),
+            [3636u]=new(3636u,13u,19977u,1,62,[new(19978u,3),new(12u,2)]),
+            [3640u]=new(3640u,13u,19983u,1,66,[new(19984u,3),new(12u,3)]),
+            [3635u]=new(3635u,13u,19975u,3,61,[new(19976u,4),new(12u,1)]),
+            [3637u]=new(3637u,13u,19978u,3,62,[new(19979u,4),new(12u,1)]),
+            [3846u]=new(3846u,13u,27746u,3,71,[new(27747u,4),new(12u,3)]),
+            [3850u]=new(3850u,13u,27752u,3,74,[new(27753u,4),new(12u,3)]),
+            [3854u]=new(3854u,13u,27758u,3,78,[new(27759u,4),new(12u,3)]),
+            [3845u]=new(3845u,13u,27745u,1,71,[new(27746u,3),new(12u,3)]),
+            [5323u]=new(5323u,13u,36208u,1,81,[new(36202u,5),new(12u,8)]),
+            [5325u]=new(5325u,13u,36210u,1,84,[new(36204u,5),new(12u,8)]),
+            [5326u]=new(5326u,13u,36211u,1,86,[new(36205u,5),new(12u,8)]),
+            [5327u]=new(5327u,13u,36212u,1,88,[new(36206u,5),new(12u,8)]),
+            [5648u]=new(5648u,13u,44029u,1,91,[new(44024u,5),new(12u,8)]),
+            [5649u]=new(5649u,13u,44030u,1,92,[new(44025u,5),new(12u,8)]),
+            [5650u]=new(5650u,13u,44031u,1,94,[new(44026u,5),new(12u,8)]),
+            [5652u]=new(5652u,13u,44033u,1,98,[new(44028u,5),new(12u,8)]),
+            [1101u]=new(1101u,14u,5487u,1,1,[new(5488u,1),new(7u,1)]),
+            [1110u]=new(1110u,14u,5510u,1,7,[new(5509u,1),new(7u,1)]),
+            [1113u]=new(1113u,14u,5482u,1,10,[new(4930u,2),new(7u,1)]),
+            [1114u]=new(1114u,14u,5504u,1,10,[new(4876u,2),new(7u,1)]),
+            [1129u]=new(1129u,14u,5483u,1,19,[new(5557u,2),new(7u,1)]),
+            [1127u]=new(1127u,14u,4595u,3,17,[new(5518u,1),new(5442u,1),new(7u,1),new(6u,1)]),
+            [1584u]=new(1584u,14u,7015u,1,11,[new(5513u,2),new(5342u,1),new(7u,1)]),
+            [1121u]=new(1121u,14u,5476u,1,14,[new(5269u,2),new(5495u,1),new(7u,1)]),
+            [1147u]=new(1147u,14u,5485u,1,29,[new(5346u,2),new(7u,3)]),
+            [1150u]=new(1150u,14u,5505u,1,30,[new(5436u,2),new(7u,3)]),
+            [1143u]=new(1143u,14u,5484u,1,26,[new(4771u,2),new(7u,2)]),
+            [1141u]=new(1141u,14u,5522u,1,25,[new(5491u,1),new(5518u,1),new(7u,2)]),
+            [1169u]=new(1169u,14u,5517u,1,40,[new(5308u,1),new(7u,5)]),
+            [1156u]=new(1156u,14u,5478u,1,33,[new(5271u,2),new(5493u,1),new(7u,4)]),
+            [1153u]=new(1153u,14u,4600u,3,31,[new(5518u,1),new(5493u,1),new(5541u,1),new(7u,3),new(6u,3)]),
+            [1157u]=new(1157u,14u,4599u,3,33,[new(5518u,1),new(5455u,1),new(4796u,1),new(7u,4),new(6u,3)]),
+            [1540u]=new(1540u,14u,5479u,1,43,[new(5272u,2),new(5494u,1),new(7u,5)]),
+            [1172u]=new(1172u,14u,4553u,3,43,[new(5487u,1),new(5536u,1),new(4840u,1),new(7u,5),new(6u,5)]),
+            [1178u]=new(1178u,14u,4607u,3,45,[new(5518u,1),new(5564u,1),new(5447u,1),new(7u,6),new(6u,5)]),
+            [1548u]=new(1548u,14u,4585u,3,49,[new(5489u,1),new(5555u,1),new(5497u,1),new(7u,6),new(6u,6)]),
+            [2779u]=new(2779u,14u,12604u,3,52,[new(12631u,2),new(12943u,2),new(13u,3)]),
+            [2780u]=new(2780u,14u,12605u,3,56,[new(12632u,2),new(12944u,2),new(13u,5)]),
+            [2776u]=new(2776u,14u,12601u,1,51,[new(12531u,4),new(12628u,2),new(13u,3)]),
+            [2759u]=new(2759u,14u,5506u,1,51,[new(12635u,3),new(5558u,2),new(13u,3)]),
+            [3607u]=new(3607u,14u,19909u,3,66,[new(19869u,5),new(19872u,1),new(13u,5)]),
+            [3605u]=new(3605u,14u,19905u,1,66,[new(19916u,3),new(19909u,1),new(20010u,1),new(13u,5)]),
+            [3604u]=new(3604u,14u,19904u,1,61,[new(19847u,1),new(19922u,2),new(12891u,1),new(13u,3)]),
+            [3602u]=new(3602u,14u,19902u,1,64,[new(19952u,3),new(19846u,1),new(19871u,1),new(13u,4)]),
+            [3865u]=new(3865u,14u,27777u,1,76,[new(27776u,1),new(19907u,1),new(13u,7)]),
+            [3864u]=new(3864u,14u,27775u,1,75,[new(27773u,2),new(27774u,2),new(13u,7)]),
+            [3857u]=new(3857u,14u,27955u,1,71,[new(27954u,3),new(5527u,3),new(19931u,1),new(13u,6)]),
+            [3858u]=new(3858u,14u,27767u,3,73,[new(27968u,1),new(27763u,1),new(19911u,2),new(13u,6)]),
+            [5335u]=new(5335u,14u,36239u,1,85,[new(36257u,3),new(36258u,1),new(13u,8)]),
+            [5328u]=new(5328u,14u,36227u,3,83,[new(27782u,2),new(36258u,1),new(27779u,2),new(13u,8)]),
+            [5329u]=new(5329u,14u,36228u,3,83,[new(27782u,2),new(36258u,1),new(27785u,2),new(13u,8)]),
+            [5330u]=new(5330u,14u,36229u,3,83,[new(27782u,2),new(36258u,1),new(27783u,2),new(13u,8)]),
+            [5660u]=new(5660u,14u,44013u,1,95,[new(44007u,4),new(13u,8)]),
+            [5661u]=new(5661u,14u,44051u,3,97,[new(44034u,2),new(44071u,2),new(13u,8)]),
+            [5658u]=new(5658u,14u,44049u,1,91,[new(43979u,4),new(44068u,2),new(13u,8)]),
+            [5653u]=new(5653u,14u,44044u,3,93,[new(36263u,2),new(44069u,1),new(27779u,2),new(13u,8)]),
+            [902u]=new(902u,15u,4849u,3,1,[new(5498u,1),new(2u,1)]),
+            [904u]=new(904u,15u,4728u,3,3,[new(4808u,1),new(2u,1)]),
+            [912u]=new(912u,15u,4852u,3,6,[new(4753u,1),new(2u,1)]),
+            [921u]=new(921u,15u,4854u,3,10,[new(4803u,2),new(2u,1)]),
+            [938u]=new(938u,15u,4858u,3,16,[new(5539u,4),new(2u,1)]),
+            [932u]=new(932u,15u,4863u,5,14,[new(5551u,1),new(4935u,1),new(2u,1)]),
+            [937u]=new(937u,15u,4859u,5,16,[new(4810u,1),new(4751u,1),new(2u,1)]),
+            [935u]=new(935u,15u,4666u,3,15,[new(4879u,1),new(4847u,1),new(2u,1),new(7u,1)]),
+            [954u]=new(954u,15u,4730u,3,22,[new(4812u,1),new(2u,2),new(7u,1)]),
+            [952u]=new(952u,15u,4746u,3,21,[new(6145u,3),new(2u,2),new(7u,1)]),
+            [971u]=new(971u,15u,4827u,4,29,[new(4821u,3),new(2u,3)]),
+            [1500u]=new(1500u,15u,2595u,10,25,[new(4959u,3),new(4826u,1),new(2u,2),new(7u,2)]),
+            [973u]=new(973u,15u,4860u,3,31,[new(6145u,4),new(2u,3)]),
+            [991u]=new(991u,15u,4747u,3,40,[new(6146u,6),new(2u,5),new(7u,4)]),
+            [1502u]=new(1502u,15u,6143u,3,40,[new(4905u,1),new(4847u,1),new(2u,5),new(7u,4)]),
+            [983u]=new(983u,15u,4756u,3,36,[new(6149u,2),new(4852u,1),new(2u,4)]),
+            [995u]=new(995u,15u,4757u,3,43,[new(6149u,2),new(4815u,1),new(2u,5)]),
+            [999u]=new(999u,15u,4727u,3,45,[new(6149u,2),new(4815u,2),new(2u,6),new(7u,5)]),
+            [1002u]=new(1002u,15u,4750u,3,47,[new(4846u,1),new(4836u,1),new(4831u,1),new(4828u,1),new(4751u,1),new(2u,6),new(7u,5)]),
+            [1006u]=new(1006u,15u,4678u,3,50,[new(4826u,1),new(4768u,1),new(4830u,1),new(4777u,1),new(4862u,1),new(4751u,1),new(2u,6),new(7u,6)]),
+            [2820u]=new(2820u,15u,12894u,3,51,[new(12888u,3),new(2u,7)]),
+            [2819u]=new(2819u,15u,12892u,3,59,[new(12891u,3),new(2u,8)]),
+            [2817u]=new(2817u,15u,12881u,3,52,[new(12880u,5),new(2u,7)]),
+            [2804u]=new(2804u,15u,12855u,3,54,[new(12780u,1),new(6152u,2),new(8u,4),new(13u,3)]),
+            [3581u]=new(3581u,15u,19841u,3,61,[new(19868u,5),new(2u,7)]),
+            [3586u]=new(3586u,15u,19848u,3,62,[new(19881u,5),new(2u,7)]),
+            [3585u]=new(3585u,15u,19846u,3,63,[new(19979u,5),new(2u,7)]),
+            [3584u]=new(3584u,15u,19844u,3,64,[new(19856u,5),new(2u,7)]),
+            [3877u]=new(3877u,15u,27838u,3,71,[new(27820u,5),new(8u,6)]),
+            [3878u]=new(3878u,15u,27839u,3,72,[new(27824u,5),new(8u,6)]),
+            [3880u]=new(3880u,15u,27841u,3,74,[new(27832u,5),new(8u,7)]),
+            [3881u]=new(3881u,15u,27842u,3,74,[new(27834u,5),new(8u,7)]),
+            [5282u]=new(5282u,15u,36077u,3,81,[new(36083u,6),new(8u,8)]),
+            [5283u]=new(5283u,15u,36078u,3,81,[new(36084u,6),new(8u,8)]),
+            [5284u]=new(5284u,15u,36079u,3,82,[new(36085u,6),new(8u,8)]),
+            [5285u]=new(5285u,15u,36080u,3,82,[new(36086u,6),new(8u,8)]),
+            [5588u]=new(5588u,15u,43977u,3,92,[new(43982u,6),new(8u,8)]),
+            [5589u]=new(5589u,15u,43974u,3,93,[new(43979u,6),new(8u,8)]),
+            [5590u]=new(5590u,15u,43976u,3,94,[new(43981u,6),new(8u,8)]),
+            [5591u]=new(5591u,15u,43975u,3,95,[new(43980u,6),new(8u,8)]),
+        };
+    }
+
+    internal static class TradeBasket
+    {
+        internal sealed record Pick(int Units, int Shop, Offer[] Lots, long Amount);
+        private readonly record struct Prefix(int Units, int Rows, long Cost);
+
+        // Each grade is bought by quantity and unit ceiling. A larger ceiling also
+        // selects every cheaper lot. Only identical lots in the lowest tier may
+        // be taken in smaller numbers. Keep oversized rows as barriers.
+        private static List<Prefix> Prefixes(Offer[] book, int need, int space, long money)
+        {
+            var options = new List<Prefix>(book.Length + 1) { default };
+            int units = 0;
+            long cost = 0;
+            for (int start = 0; start < book.Length;)
+            {
+                var first = book[start];
+                bool identical = start == 0;
+                int end = start + 1;
+                while (end < book.Length && book[end].Unit == first.Unit)
+                {
+                    identical &= book[end].Count == first.Count;
+                    end++;
+                }
+                for (int i = start; i < end; i++)
+                {
+                    units += book[i].Count;
+                    if (units > space) return options;
+                    cost += Inputs.WithTax(first.Unit, book[i].Count);
+                    if (cost > money) return options;
+                    if (!identical && i + 1 < end) continue;
+                    options.Add(new(units, i + 1, cost));
+                    if (units >= need) return options;
+                }
+                start = end;
+            }
+            return options;
+        }
+
+        // Pass one complete local book for one item. The caller supplies the
+        // permitted grades, checks freshness, filters sellers and verifies listing
+        // IDs before projecting to Offer. At purchase recheck the actual tax.
+        internal static Pick? Choose(int need, int space, int npc, int ceiling, long money,
+            IReadOnlyList<Offer> listings)
+        {
+            if (need == 0) return new(0, 0, Array.Empty<Offer>(), 0);
+            if (need is < 0 or > 9999 || space < need || money < 0 || npc < 0 || ceiling < 0) return null;
+            space = Math.Min(space, 9999);
+            long storeCost = (long)npc * need;
+            Pick? Store() => npc > 0 && storeCost <= money
+                ? new(need, need, Array.Empty<Offer>(), storeCost) : null;
+            if (ceiling == 0 || listings is not { Count: > 0 and <= 512 }) return Store();
+
+            var first = listings[0];
+            var rows = new HashSet<Offer>(System.Collections.Generic.ReferenceEqualityComparer.Instance);
+            foreach (var row in listings)
+            {
+                if (!Quotes.Valid(row) || row.Item != first.Item || row.World != first.World) return Store();
+                if (row.Unit <= ceiling && (npc == 0 || row.Unit < npc)) rows.Add(row);
+            }
+            if (rows.Count == 0) return Store();
+            if (npc > 0) money = Math.Min(money, storeCost);
+            Offer[] Grade(bool high) => rows.Where(o => o.Hq == high)
+                .OrderBy(o => o.Unit).ThenByDescending(o => o.Uploaded).ToArray();
+            var normal = Grade(false);
+            var high = Grade(true);
+            var ns = Prefixes(normal, need, space, money);
+            var hs = Prefixes(high, need, space, money);
+
+            // Below the target, minimize the price difference against buying
+            // the same units at the shop. Lot tax is rounded separately.
+            var under = new int[hs.Count];
+            if (npc > 0)
+                for (int i = 1; i < hs.Count; i++)
+                {
+                    int prior = under[i - 1];
+                    under[i] = hs[i].Cost - (long)npc * hs[i].Units < hs[prior].Cost - (long)npc * hs[prior].Units
+                        ? i : prior;
+                }
+
+            Prefix bestN = default, bestH = default;
+            int bestShop = 0;
+            (long Cost, int Units, int Orders, int Lots, int Hq) best = (long.MaxValue, 0, 0, 0, 0);
+            void Consider(Prefix n, Prefix h)
+            {
+                int units = n.Units + h.Units;
+                if (units > space || units < need && npc == 0) return;
+                int shop = Math.Max(0, need - units);
+                long cost = n.Cost + h.Cost + (long)shop * npc;
+                int orders = (n.Rows > 0 ? 1 : 0) + (h.Rows > 0 ? 1 : 0);
+                var score = (cost, units + shop, orders, n.Rows + h.Rows, h.Units);
+                if (cost > money || score.CompareTo(best) >= 0) return;
+                best = score;
+                bestN = n;
+                bestH = h;
+                bestShop = shop;
+            }
+
+            // Prefix prices strictly increase. Test the first sufficient HQ
+            // prefix and the best smaller one. The crossing only moves left.
+            int crossing = hs.Count;
+            foreach (var n in ns)
+            {
+                while (crossing > 0 && n.Units + hs[crossing - 1].Units >= need) crossing--;
+                if (crossing < hs.Count) Consider(n, hs[crossing]);
+                if (npc > 0 && crossing > 0) Consider(n, hs[under[crossing - 1]]);
+            }
+            if (best.Cost == long.MaxValue) return null;
+            var lots = new Offer[best.Lots];
+            Array.Copy(normal, lots, bestN.Rows);
+            Array.Copy(high, 0, lots, bestN.Rows, bestH.Rows);
+            return new(best.Units, bestShop, lots, best.Cost);
+        }
+    }
+    // Local estimates only. Every payable order still needs a live board check.
+    internal static class TradeBooks
+    {
+        internal sealed record Result(Dictionary<uint,List<Offer>> Books,int Requested,int Missing,string Reason);
+
+        internal static async Task<Result> Load(uint world,uint[] ids,CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var wanted=ids.Where(id=>id!=0).Distinct().ToArray();
+            var books=new Dictionary<uint,List<Offer>>();
+            if(wanted.Length==0)return new(books,0,0,"");
+            if(world is 0 or >ushort.MaxValue)return new(books,wanted.Length,wanted.Length,"World");
+
+            // Keep each completed page if later calls time out. Quotes owns the
+            // shared request gate, backoff, cache expiry and listing-ID deduplication.
+            var region=world.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            string issue="";
+            int failures=0;
+            using var read=CancellationTokenSource.CreateLinkedTokenSource(token);
+            read.CancelAfter(TimeSpan.FromSeconds(25));
+            foreach(var page in wanted.Where(id=>id is >1 and <1_000_000).Chunk(12))
+            {
+                Quotes.Report report;
+                try
+                {
+                    read.Token.ThrowIfCancellationRequested();
+                    report=await Quotes.Fetch(region,page,read.Token,afterSale:page.ToHashSet()).ConfigureAwait(false);
+                }
+                catch(OperationCanceledException)
+                {
+                    token.ThrowIfCancellationRequested();
+                    issue="Timeout";break;
+                }
+                token.ThrowIfCancellationRequested();
+                foreach(uint id in page)
+                    if(report.Books.TryGetValue(id,out var rows) && rows.Count>0)books[id]=rows;
+                if(report.Error.Length==0){failures=0;continue;}
+                issue=report.Error;
+                if(issue=="TooManyRequests" || ++failures>=2)break;
+            }
+
+            // Apply freshness at completion. Equal-priced, identical stacks may
+            // have distinct listing IDs, so never deduplicate by Offer value.
+            long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            foreach(uint id in books.Keys.ToArray())
+            {
+                token.ThrowIfCancellationRequested();
+                var local=books[id].Where(o=>Quotes.Valid(o) && o.Item==id && o.World==world && !o.Hq &&
+                    o.Uploaded>0 && o.Uploaded<=now && now-o.Uploaded<=3_600_000)
+                    .Distinct<Offer>(System.Collections.Generic.ReferenceEqualityComparer.Instance)
+                    .OrderBy(o=>o.Unit).ThenByDescending(o=>o.Uploaded).ToList();
+                // The buyer can cap unit price, not choose arbitrary listing IDs.
+                // An unaffordable stack blocks its entire tier and higher tiers.
+                int blocked=local.FindIndex(o=>Inputs.WithTax(o.Unit,o.Count)>999_999_999L);
+                if(blocked>=0)
+                {
+                    long ceiling=local[blocked].Unit;
+                    local.RemoveAll(o=>o.Unit>=ceiling);
+                }
+                if(local.Count==0)books.Remove(id);
+                else books[id]=local;
+            }
+            token.ThrowIfCancellationRequested();
+            int missing=wanted.Length-books.Count;
+            return new(books,wanted.Length,missing,missing==0?"":issue.Length!=0?issue:
+                books.Count==0?"NoOffer":"Partial");
+        }
+    }
+
+    internal static class TradePlan
+    {
+        internal sealed record Choice(Pattern Recipe, string Name, int Batch, bool First, int Slots);
+        internal sealed record NeedLine(uint Item, int Have, int Shop, int Price, Offer[] Lots, long Vendor, long Board);
+        internal sealed record Batch(int Count, NeedLine[] Needs);
+        internal sealed record Line(Target Goal, int Current, int Count, Choice? Pick, NeedLine[] Needs,
+            long Vendor, long Board, long Crystal, string Note)
+        {
+            internal Batch[] Steps { get; init; } = Array.Empty<Batch>();
+            internal long Amount => Vendor + Board + Crystal;
+        }
+
+        // Every retained tier consists of interchangeable lots. The executor
+        // buys and acknowledges each row before moving on to the next price.
+        private readonly record struct Depth(int Units, long Cost);
+        private sealed class Material
+        {
+            internal readonly uint Item;
+            internal readonly int Rate, Stock, Price, Shelf, Stack;
+            internal readonly Offer[] Rows;
+            internal readonly List<Depth> Curve = new() { default };
+            internal readonly int Capacity;
+            internal int Held, Row, Bought, Market, Limit, Preferred;
+            private readonly int initialSlots;
+
+            private int Slots(int amount) => amount == 0 ? 0 : 1 + (amount - 1) / Stack;
+            internal int Taken(int added) => Item <= 19 ? 0 : Math.Max(0, Slots(Held + added) - initialSlots);
+
+            internal Material(uint item, int rate, int stock, int price, int stack, int slots,
+                int batchCap, Offer[] book)
+            {
+                Item = item;
+                Rate = rate;
+                Held = Stock = stock;
+                Stack = stack;
+                Shelf = price;
+                Price = price <= batchCap ? price : 0;
+                initialSlots = Slots(Stock);
+                Capacity = item <= 19 ? 9999 : (int)Math.Min(int.MaxValue, (initialSlots + (long)slots) * stack);
+                Rows = book;
+                foreach (var lot in book)
+                {
+                    long cost = Inputs.WithTax(lot.Unit, lot.Count);
+                    if (cost > batchCap || lot.Count > Capacity ||
+                        Price > 0 && cost >= (long)Price * lot.Count) break;
+                    var last = Curve[^1];
+                    Curve.Add(new(last.Units + lot.Count, last.Cost + cost));
+                }
+            }
+
+            // Crystals can carry the unavoidable tail of a single last lot.
+            // All purchases still fit the deficit to the end of this same goal.
+            internal long Quote(int count, int remaining)
+            {
+                int gap = Math.Max(0, Rate * count - Stock);
+                Limit = gap == 0 ? 0 : Item is >= 2 and <= 19 && Shelf == 0
+                    ? checked(Rate * remaining - Stock)
+                    : gap + (count < remaining ? Rate - 1 : 0);
+                Preferred = 0;
+                if (gap == 0) return 0;
+                int lo = 0, hi = Curve.Count;
+                while (lo + 1 < hi)
+                {
+                    int mid = (lo + hi) / 2;
+                    if (Curve[mid].Units <= gap) lo = mid;
+                    else hi = mid;
+                }
+                var lower = Curve[lo];
+                long cost = Price == 0 && lower.Units < gap ? long.MaxValue :
+                    lower.Cost + (long)(gap - lower.Units) * Price;
+                Preferred = lower.Units;
+                if (hi < Curve.Count && Curve[hi].Units <= Limit && Curve[hi].Cost < cost)
+                {
+                    Preferred = Curve[hi].Units;
+                    cost = Curve[hi].Cost;
+                }
+                return cost;
+            }
+
+            // Each next quote starts only after all lower tiers were consumed.
+            // At the final price the executor can buy part of an identical tier.
+            private TradeBasket.Pick? Sequential(int need, int space, int unitCap, long money)
+            {
+                int start = Row, units = 0;
+                long cost = 0;
+                while (units < need)
+                {
+                    if (start == Rows.Length) return null;
+                    int end = start + 1;
+                    while (end < Rows.Length && Rows[end].Unit == Rows[start].Unit) end++;
+                    int available = (end - start) * Rows[start].Count;
+                    var level = TradeBasket.Choose(Math.Min(need - units, available), space - units,
+                        0, unitCap, money - cost, new ArraySegment<Offer>(Rows, start, end - start));
+                    if (level == null) return null;
+                    start += level.Lots.Length;
+                    units += level.Units;
+                    cost += level.Amount;
+                }
+                return new(units, 0, Rows[Row..start], cost);
+            }
+
+            internal NeedLine? Buy(int count, int unitCap, long cap, bool ahead)
+            {
+                int units = Rate * count;
+                int have = Math.Min(units, Held);
+                int missing = units - have;
+                if (missing == 0) return new(Item, have, 0, Shelf, Array.Empty<Offer>(), 0, 0);
+                int space = Math.Min(9999, Math.Min(Capacity - Held, Limit - Bought));
+                if (missing > space) return null;
+                int useful = Math.Min(space, Preferred - Market);
+                var offers = new ArraySegment<Offer>(Rows, Row, Rows.Length - Row);
+                TradeBasket.Pick? pick = null;
+                // A cheap 99-stack may cover the initial one-craft recipe unlock
+                // and several later windows even when one shop unit costs less.
+                if (ahead && useful > 0)
+                {
+                    int target = Math.Min(missing, useful);
+                    int extra = missing - target;
+                    long shop = (long)extra * Price;
+                    if ((extra == 0 || Price > 0) && shop <= cap)
+                    {
+                        var pre = Sequential(target, useful, unitCap, cap - shop);
+                        if (pre != null) pick = new(pre.Units + extra, extra, pre.Lots, pre.Amount + shop);
+                    }
+                }
+                pick ??= TradeBasket.Choose(missing, space, Price, unitCap, cap, offers);
+                if (pick == null) return null;
+                long vendor = (long)pick.Shop * Price;
+                return new(Item, have, pick.Shop, Shelf, pick.Lots, vendor, pick.Amount - vendor);
+            }
+
+            internal void Take(int count, NeedLine line)
+            {
+                int market = line.Lots.Sum(x => x.Count);
+                Row += line.Lots.Length;
+                Market += market;
+                Bought += line.Shop + market;
+                Held += line.Shop + market - count * Rate;
+            }
+            internal void Reset()
+            {
+                Held = Stock;
+                Row = Bought = Market = 0;
+            }
+        }
+
+        // A positive crystal carry is eligible only when the last whole
+        // listing was necessary to cover the quoted crafts. No spare lot
+        // can be appended, even when money and item space are available.
+        internal static bool TailFits(uint item, int rate, int left, int held, Offer? last)
+        {
+            if (left < 0 || rate < 1 || held < 0 || held > (long)left * rate) return false;
+            if (held == 0) return true;
+            if (item > 19) return held < rate;
+            return item >= 2 && last != null && Quotes.Valid(last) && last.Item == item &&
+                !last.Hq && held < last.Count;
+        }
+
+        // Lowest verified vendor-only cost of one craft by job and recipe
+        // level. Zero means there is no complete vendor route. Crystals are
+        // accounted separately in both the quote and the actual bill.
+        private static readonly int[,] Guide =
+        {
+            { 6, 45, 115, 604, 0, 100, 100, 400, 400, 400 }, // 刻木匠
+            { 6, 49, 118, 514, 1247, 100, 100, 400, 400, 400 }, // 锻铁匠
+            { 6, 54, 118, 514, 2803, 100, 100, 400, 400, 400 }, // 铸甲匠
+            { 4, 19, 111, 486, 0, 100, 100, 400, 400, 400 }, // 雕金匠
+            { 4, 44, 108, 0, 11526, 100, 100, 400, 400, 400 }, // 制革匠
+            { 4, 20, 136, 372, 1671, 100, 100, 400, 400, 400 }, // 裁衣匠
+            { 6, 21, 50, 260, 0, 100, 100, 400, 400, 400 }, // 炼金术士
+            { 3, 10, 21, 82, 0, 100, 100, 400, 400, 400 }, // 烹调师
+        };
+        internal static int OrdinaryLimit(Target goal) =>
+            goal.Job is >= 8 and <= 15 && goal.LevelMin is >= 1 and <= 91 &&
+            goal.LevelMin % 10 == 1 && goal.LevelMax == goal.LevelMin + 9
+                ? Guide[goal.Job - 8, (goal.LevelMin - 1) / 10] : 0;
+
+        private static bool Better(Line? candidate, Line? prior)
+        {
+            if (candidate == null) return false;
+            if (prior == null) return true;
+            // Compare actual tax-inclusive cost per craft. A more expensive
+            // recipe cannot win solely because another stack is missing.
+            long a = checked(candidate.Amount * prior.Count), b = checked(prior.Amount * candidate.Count);
+            if (a != b) return a < b;
+            if (candidate.Count != prior.Count) return candidate.Count > prior.Count;
+            if (candidate.Pick!.First != prior.Pick!.First) return !candidate.Pick.First;
+            return candidate.Steps.Length < prior.Steps.Length;
+        }
+
+        private static Line? Schedule(Target goal, int current, Choice choice, Material[] parts, int target,
+            int unitCap, int batchCap, long budget, bool ahead, string limit, out string reason)
+        {
+            foreach (var p in parts) p.Reset();
+            var steps = new List<Batch>();
+            int made = 0, safeCount = 0, safeSteps = 0;
+            string block = limit;
+            Batch? TryBatch(int count, long cap)
+            {
+                int slots = 0;
+                var needs = new NeedLine[parts.Length];
+                for (int i = 0; i < parts.Length; i++)
+                {
+                    var m = parts[i];
+                    var line = m.Buy(count, unitCap, cap, ahead);
+                    if (line == null)
+                    {
+                        block = m.Item <= 19 ? $"晶体 #{m.Item} 缺可装入且单批可付的本服整组" :
+                            $"原料 #{m.Item} 无法在包位和单批限额内补齐";
+                        return null;
+                    }
+                    int units = line.Shop + line.Lots.Sum(o => o.Count);
+                    slots += m.Taken(units);
+                    if (slots > choice.Slots)
+                    {
+                        block = $"原料需新增 {slots} 格，最多可用 {choice.Slots} 格";
+                        return null;
+                    }
+                    cap -= line.Vendor + line.Board;
+                    needs[i] = line;
+                }
+                return new(count, needs);
+            }
+
+            while (made < target)
+            {
+                int max = Math.Min(target - made, made == 0 && choice.First ? 1 : choice.Batch);
+                int free = parts.Min(m => m.Held / m.Rate);
+                if (free > 0) max = Math.Min(max, free);
+                long allowed = Math.Min(budget, batchCap);
+                Batch? batch = TryBatch(max, allowed);
+                if (batch == null && max > 1)
+                {
+                    int lo = 1, hi = max - 1;
+                    while (lo <= hi)
+                    {
+                        int mid = (lo + hi) / 2;
+                        var candidate = TryBatch(mid, allowed);
+                        if (candidate == null) hi = mid - 1;
+                        else { batch = candidate; lo = mid + 1; }
+                    }
+                }
+                if (batch == null) break;
+                for (int i = 0; i < parts.Length; i++)
+                {
+                    var line = batch.Needs[i];
+                    parts[i].Take(batch.Count, line);
+                    budget -= line.Vendor + line.Board;
+                }
+                steps.Add(batch);
+                made += batch.Count;
+                if (parts.All(m => m.Bought == 0 || TailFits(m.Item, m.Rate,
+                    goal.Total - current - made, m.Held,
+                    m.Shelf == 0 && m.Row > 0 ? m.Rows[m.Row - 1] : null)))
+                {
+                    safeSteps = steps.Count;
+                    safeCount = made;
+                }
+            }
+            reason = made == target ? limit : block;
+            if (safeSteps == 0) return null;
+            if (safeSteps < steps.Count) steps.RemoveRange(safeSteps, steps.Count - safeSteps);
+            var summary = new NeedLine[parts.Length];
+            long vendor = 0, board = 0, crystal = 0;
+            for (int i = 0; i < parts.Length; i++)
+            {
+                var m = parts[i];
+                var lines = steps.Select(x => x.Needs[i]).ToArray();
+                long shop = lines.Sum(l => l.Vendor), market = lines.Sum(l => l.Board);
+                summary[i] = new(m.Item, Math.Min(m.Stock, safeCount * m.Rate),
+                    lines.Sum(l => l.Shop), m.Shelf, lines.SelectMany(l => l.Lots).ToArray(), shop, market);
+                if (m.Item <= 19) crystal += shop + market;
+                else { vendor += shop; board += market; }
+            }
+            int left = goal.Total - current - safeCount;
+            string note = left > 0 ? $"可做 {safeCount} 次，余 {left} 次。{reason}" :
+                vendor + board + crystal == 0 ? "现有库存足够完成" :
+                board + crystal > 0 ? $"按本服整组含税估价，可分 {steps.Count} 批完成" :
+                $"商店补齐，可分 {steps.Count} 批完成";
+            return new(goal, current, safeCount, choice, summary, vendor, board, crystal, note)
+                { Steps = steps.ToArray() };
+        }
+
+        internal static Line[] Build((Target Goal, int Current, Choice[] Choices, long Room)[] goals,
+            Dictionary<uint, int> stock, Dictionary<uint, int> shelf, Dictionary<uint, List<Offer>> books,
+            int unitCap, long session, int batchCap, uint world, Dictionary<uint, int> stacks)
+        {
+            var inventory = new Dictionary<uint, int>(stock);
+            var remaining = new Dictionary<uint, Offer[]>();
+            var seenGoals = new HashSet<uint>();
+            var result = new List<Line>(goals.Length);
+
+            Offer[] Book(uint item)
+            {
+                if (remaining.TryGetValue(item, out var prior)) return prior;
+                if (unitCap <= 0 || world is 0 or > ushort.MaxValue || !books.TryGetValue(item, out var source) ||
+                    source is not { Count: > 0 }) return Array.Empty<Offer>();
+                var rows = new HashSet<Offer>(System.Collections.Generic.ReferenceEqualityComparer.Instance);
+                foreach (var row in source)
+                {
+                    if (row == null) return Array.Empty<Offer>();
+                    if (row.World != world || row.Item != item || row.Hq) continue;
+                    if (!Quotes.Valid(row) || row.Count > (item <= 19 ? 9999 : stacks.GetValueOrDefault(item, 1))) return Array.Empty<Offer>();
+                    if (row.Unit <= unitCap && rows.Add(row) && rows.Count > 500) return Array.Empty<Offer>();
+                }
+                // ExactSupply verifies one listing at a time. Even taking an
+                // entire mixed tier would make its first purchase ambiguous.
+                var sorted = rows.OrderBy(x => x.Unit).ThenByDescending(x => x.Uploaded).ToArray();
+                for (int i = 0, start = 0; i < sorted.Length; i++)
+                {
+                    if (sorted[i].Unit != sorted[start].Unit) start = i;
+                    else if (sorted[i].Count != sorted[start].Count)
+                        return remaining[item] = sorted[..start];
+                }
+                return remaining[item] = sorted;
+            }
+
+            foreach (var (goal, current, choices, room) in goals)
+            {
+                Line Empty(string note) => new(goal, current, 0, null, Array.Empty<NeedLine>(), 0, 0, 0, note);
+                if (goal.Id == 0 || !seenGoals.Add(goal.Id) || goal.Kind != GoalKind.Count ||
+                    goal.Total is < 1 or > 3000 || current < 0 || current > goal.Total)
+                {
+                    result.Add(Empty("成就进度无效或目标重复"));
+                    continue;
+                }
+                int left = goal.Total - current;
+                if (left == 0) { result.Add(Empty("已完成")); continue; }
+                long budget = Math.Min(session, room);
+                if (budget < 0 || batchCap < 0 || unitCap < 0)
+                {
+                    result.Add(Empty("预算或已用金额尚未核准"));
+                    continue;
+                }
+
+                string reason = "暂无已核实可制作的配方";
+                int limit = OrdinaryLimit(goal);
+                string expensive = "";
+                Line? winner = null, owned = null;
+                foreach (var choice in choices ?? Array.Empty<Choice>())
+                {
+                    if (choice?.Recipe is not { } recipe || recipe.Id == 0 || recipe.Job != goal.Job ||
+                        choice.Batch < 1 || choice.Slots < 0 || recipe.Yield < 1 ||
+                        goal.HasLevelBand && (recipe.Level < goal.LevelMin || recipe.Level > goal.LevelMax) ||
+                        recipe.Parts is not { Length: > 0 and <= 16 } ||
+                        recipe.Parts.Any(n => n.Item < 2 || n.Count is < 1 or > 9999)) continue;
+                    var needs = recipe.Parts.GroupBy(n => n.Item).Select(g => new Need(g.Key, g.Sum(n => n.Count))).ToArray();
+                    if (needs.Any(n => n.Count > 9999 || inventory.GetValueOrDefault(n.Item) < 0 ||
+                        n.Item <= 19 && inventory.GetValueOrDefault(n.Item) > 9999)) continue;
+
+                    Material[] Load(bool market) => needs.Select(n =>
+                    {
+                        int price = shelf.GetValueOrDefault(n.Item);
+                        int stack = stacks.GetValueOrDefault(n.Item);
+                        return new Material(n.Item, n.Count, inventory.GetValueOrDefault(n.Item),
+                            Math.Max(0, price),
+                            n.Item <= 19 ? 9999 : stack is > 0 and <= 9999 ? stack : 1,
+                            choice.Slots, batchCap, market ? Book(n.Item) : Array.Empty<Offer>());
+                    }).ToArray();
+
+                    Line? Try(Material[] parts)
+                    {
+                        int target = left;
+                        string why = "剩余预算不足";
+                        foreach (var m in parts)
+                        {
+                            long stockAndLots = (long)m.Stock + m.Curve[^1].Units;
+                            long possible = m.Price > 0 ? budget / m.Price : 0;
+                            int bound = (int)Math.Min(target, (stockAndLots + Math.Min(possible, (long)left * m.Rate)) / m.Rate);
+                            if (bound >= target) continue;
+                            target = bound;
+                            why = m.Price == 0 ? $"{(m.Item <= 19 ? "晶体" : "原料")} #{m.Item} 的库存或限价内可购整组不足" :
+                                $"原料 #{m.Item} 超出剩余预算";
+                        }
+                        if (target == 0) { reason = why; return null; }
+                        // An extra craft can make a large cheap lot usable, so
+                        // affordability need not be monotone across whole goals.
+                        string firstFailure = "";
+                        for (; target > 0; target--)
+                        {
+                            long money = budget;
+                            long ordinary = limit == 0 ? long.MaxValue : (long)limit * target;
+                            bool ok = true;
+                            foreach (var m in parts)
+                            {
+                                long cost = m.Quote(target, left);
+                                if (cost == long.MaxValue || cost > money)
+                                {
+                                    why = cost == long.MaxValue ? $"{(m.Item <= 19 ? "晶体" : "原料")} #{m.Item} 没有符合剩余用量的整组" : "剩余预算不足";
+                                    ok = false;
+                                    break;
+                                }
+                                if (m.Item > 19 && (ordinary -= cost) < 0)
+                                {
+                                    expensive = why = $"普通材料超过商店基准 {limit:N0} 金币/次，未改买高价材料";
+                                    ok = false;
+                                    break;
+                                }
+                                money -= cost;
+                            }
+                            if (ok) break;
+                            if (firstFailure.Length == 0) firstFailure = why;
+                        }
+                        if (firstFailure.Length > 0) why = firstFailure;
+                        if (target == 0) { reason = why; return null; }
+                        var plan = Schedule(goal, current, choice, parts, target, unitCap, batchCap, budget, true, why, out var issue);
+                        if ((plan == null || plan.Count < target) && parts.Any(m => m.Preferred > 0 && m.Price > 0))
+                        {
+                            var direct = Schedule(goal, current, choice, parts, target, unitCap, batchCap, budget, false, why, out _);
+                            if (Better(direct, plan)) plan = direct;
+                        }
+                        if (plan != null && limit > 0 && plan.Vendor + plan.Board > (long)limit * plan.Count)
+                        {
+                            expensive = $"普通材料超过商店基准 {limit:N0} 金币/次，未改买高价材料";
+                            return null;
+                        }
+                        if (plan == null) reason = issue;
+                        return plan;
+                    }
+
+                    var full = Load(true);
+                    var pick = Try(full);
+                    if ((pick == null || pick.Count < left) && full.Any(m => m.Preferred > 0 && m.Price > 0))
+                    {
+                        var shops = Try(Load(false));
+                        if (Better(shops, pick)) pick = shops;
+                    }
+                    if (pick is { Amount: 0 })
+                    {
+                        if (Better(pick, owned)) owned = pick;
+                    }
+                    else if (Better(pick, winner)) winner = pick;
+                    if (owned is { Pick.First: false } && owned.Count == left && owned.Steps.Length == 1) break;
+                }
+                // Don't terminate an otherwise affordable long run for a free
+                // one-off recipe. Prefer stock on equal or greater coverage.
+                if (owned != null && (winner == null || owned.Count >= winner.Count)) winner = owned;
+                if (winner == null) { result.Add(Empty(expensive.Length > 0 ? expensive : reason)); continue; }
+
+                // Compare the same number of crafts with crystals supplied by
+                // the player. Missing crystals are never added to real balances,
+                // checkout, or the order. This is a price comparison only.
+                if (winner.Vendor + winner.Board > 0 && choices != null)
+                {
+                    var possible = choices.Where(c => c?.Recipe?.Parts is { Length: > 0 } &&
+                        c.Recipe.Id != winner.Pick!.Recipe.Id &&
+                        c.Recipe.Parts.Any(p => p.Item > 19) &&
+                        c.Recipe.Parts.Any(p => p.Item is >= 2 and <= 19 &&
+                            (long)p.Count * winner.Count > inventory.GetValueOrDefault(p.Item) +
+                                Book(p.Item).Sum(l => (long)l.Count))).ToArray();
+                    if (possible.Length > 0)
+                    {
+                        // Without crystal parts a comparison cannot recurse.
+                        var compared = possible.Select(c => c with { Recipe = c.Recipe with
+                            { Parts = c.Recipe.Parts.Where(p => p.Item > 19).ToArray() } }).ToArray();
+                        var offered = compared.SelectMany(c => c.Recipe.Parts).Select(p => p.Item)
+                            .Distinct().ToDictionary(id => id, id => Book(id).ToList());
+                        var alt = Build([(goal, goal.Total - winner.Count, compared, room)],
+                            inventory, shelf, offered, unitCap, session, batchCap, world, stacks)[0];
+                        long saving = winner.Vendor + winner.Board - alt.Vendor - alt.Board;
+                        if (alt.Count == winner.Count && alt.Pick is { } pick && saving > 0)
+                        {
+                            var chosen = possible.First(c => c.Recipe.Id == pick.Recipe.Id);
+                            var gaps = chosen.Recipe.Parts.Where(p => p.Item <= 19)
+                                .GroupBy(p => p.Item).Select(g => (Item: g.Key,
+                                    Missing: g.Sum(p => p.Count) * alt.Count - inventory.GetValueOrDefault(g.Key)))
+                                .Where(p => p.Missing > 0).ToArray();
+                            if (gaps.Length > 0)
+                            {
+                                string list = string.Join("、", gaps.Select(g => $"#{g.Item} × {g.Missing:N0}"));
+                                string batches = gaps.Any(g => g.Missing > 9999) ? "分批" : "";
+                                string note = $"若{batches}自备{list}，同做 {alt.Count:N0} 次「{chosen.Name}」" +
+                                    $"的普通材料约 {alt.Amount:N0} 金币，少 {saving:N0}。未计补晶体费用，未下单。";
+                                long ceiling = winner.Amount - alt.Amount - 1;
+                                note += $"若其他价格不变，补齐晶体含税共不超过 {ceiling:N0} 金币才更省。";
+                                winner = winner with { Note = winner.Note + "。" + note };
+                            }
+                        }
+                    }
+                }
+
+
+                // Commit only a winning line. Produced goods are intentionally
+                // absent. Previously paid leftovers can fund a later goal once.
+                foreach (var m in winner.Needs.Where(n=>n.Item<=19 && n.Lots.Length>0))
+                {
+                    int used = winner.Count * winner.Pick!.Recipe.Parts.Where(p=>p.Item==m.Item).Sum(p=>p.Count);
+                    int carry = m.Have + m.Lots.Sum(o=>o.Count) - used;
+                    if(carry>0)winner=winner with { Note=winner.Note+$"。整组含余量 #{m.Item} × {carry:N0}，费用已计入，后续先用库存" };
+                }
+                foreach (var n in winner.Needs)
+                {
+                    int rate = winner.Pick!.Recipe.Parts.Where(p => p.Item == n.Item).Sum(p => p.Count);
+                    inventory[n.Item] = inventory.GetValueOrDefault(n.Item) + n.Shop +
+                        n.Lots.Sum(o => o.Count) - winner.Count * rate;
+                    if (n.Lots.Length == 0) continue;
+                    var used = new HashSet<Offer>(n.Lots, System.Collections.Generic.ReferenceEqualityComparer.Instance);
+                    remaining[n.Item] = Book(n.Item).Where(o => !used.Contains(o)).ToArray();
+                }
+                session -= winner.Amount;
+                result.Add(winner);
+            }
+            return result.ToArray();
+        }
+    }
+    internal static class Checkout
+    {
+        // A step may consume part of a stack bought in a previous step. The
+        // line's Have counts only inventory brought into this goal.
+        private sealed class Portion(TradePlan.NeedLine total,int rate)
+        {
+            internal readonly TradePlan.NeedLine Total=total;
+            internal readonly int Rate=rate;
+            internal int Held=total.Have,Next,Shop;
+            internal long Board;
+        }
+
+        private static bool Recipe(Target goal,Pattern recipe,Dictionary<uint,int> rates)
+        {
+            if(recipe is not {Id:>0,Parts.Length:>0 and <=16} ||
+                !RepeatRules.Fits(goal,recipe))return false;
+            var source=TradeCandidates.Rows.GetValueOrDefault(recipe.Id) ??
+                LongVendors.Registry.GetValueOrDefault(recipe.Id)?.Recipe;
+            if(source==null || source.Id!=recipe.Id || source.Job!=recipe.Job ||
+                source.Output!=recipe.Output || source.Level!=recipe.Level || source.Yield!=recipe.Yield)
+                return false;
+            foreach(var n in source.Parts)rates[n.Item]=rates.GetValueOrDefault(n.Item)+n.Count;
+            var rest=new Dictionary<uint,int>(rates);
+            foreach(var n in recipe.Parts)
+            {
+                if(n.Item is <2 or >=500000 || n.Count is <1 or >9999 ||
+                    !rest.TryGetValue(n.Item,out int missing) || missing<n.Count)return false;
+                if(missing==n.Count)rest.Remove(n.Item);
+                else rest[n.Item]=missing-n.Count;
+            }
+            return rest.Count==0;
+        }
+
+        internal static bool Valid(TradePlan.Line[] lines,Bag stock,uint world,int batchCap,
+            long session,Dictionary<uint,int> shelf)
+        {
+            if(lines is not {Length:>0 and <=GoalBands.TotalBands} || world is 0 or >65535 ||
+                batchCap<0 || session<0 || stock==null || !RepeatRules.Complete(stock) || shelf==null)return false;
+            long available=Math.Min(session,stock.Gil);
+            var goals=new HashSet<uint>();
+            var inventory=new Dictionary<uint,int>();
+            var used=new HashSet<Offer>(System.Collections.Generic.ReferenceEqualityComparer.Instance);
+            var previous=new Dictionary<uint,Offer>();
+            foreach(var line in lines)
+            {
+                if(line?.Goal is not { } goal || !goals.Add(goal.Id) ||
+                    !GoalBands.ForJob(goal.Job).Any(t=>GoalBands.Matches(t,goal)) ||
+                    line.Current<0 || line.Current>goal.Total || line.Count<0 || line.Count>goal.Total-line.Current ||
+                    line.Needs==null || line.Steps==null)return false;
+                if(line.Count==0)
+                {
+                    if(line.Pick!=null || line.Needs.Length!=0 || line.Steps.Length!=0 ||
+                        line.Vendor!=0 || line.Board!=0 || line.Crystal!=0)return false;
+                    continue;
+                }
+
+                var rates=new Dictionary<uint,int>();
+                if(line.Pick is not {Batch:>0 and <=LongPlan.BatchLimit,Slots:>=0 and <=140} pick ||
+                    !Recipe(goal,pick.Recipe,rates) || line.Needs.Length!=rates.Count ||
+                    line.Steps.Length==0 || line.Steps.Length>line.Count)return false;
+                var parts=new Dictionary<uint,Portion>();
+                foreach(var n in line.Needs)
+                {
+                    if(n==null || !rates.TryGetValue(n.Item,out int rate) || rate is <1 or >9999 ||
+                        n.Price<0 || n.Price!=shelf.GetValueOrDefault(n.Item) || n.Shop<0 ||
+                        n.Lots is not {Length:<=500} || !parts.TryAdd(n.Item,new(n,rate)))return false;
+                    int held=inventory.GetValueOrDefault(n.Item,stock.Have(n.Item));
+                    int assigned=Math.Min(held,rate*line.Count);
+                    // A separately selected goal can have more stock than it
+                    // was assigned when earlier goals were still in the bill.
+                    if(n.Have<0 || n.Have>assigned || lines.Length>1 && n.Have!=assigned ||
+                        n.Item<=19 && held>9999)return false;
+                }
+
+                int done=0;
+                long vendor=0,board=0,crystal=0;
+                var touched=new HashSet<uint>();
+                foreach(var batch in line.Steps)
+                {
+                    if(batch==null || batch.Count<1 || batch.Count>pick.Batch || batch.Count>line.Count-done ||
+                        done==0 && pick.First && batch.Count!=1 || batch.Needs?.Length!=parts.Count)return false;
+                    touched.Clear();
+                    long cost=0;
+                    foreach(var row in batch.Needs)
+                    {
+                        if(row==null || !parts.TryGetValue(row.Item,out var p) || !touched.Add(row.Item) ||
+                            row.Shop is <0 or >9999 || row.Price!=p.Total.Price ||
+                            row.Shop>0 && row.Price==0 || row.Vendor!=(long)row.Shop*row.Price ||
+                            row.Lots is not {Length:<=500})return false;
+                        int units=batch.Count*p.Rate;
+                        if(row.Have!=Math.Min(p.Held,units) ||
+                            row.Have==units && (row.Shop!=0 || row.Lots.Length!=0))return false;
+                        int bought=0;
+                        long gross=0;
+                        foreach(var lot in row.Lots)
+                        {
+                            if(!Quotes.Valid(lot) || lot.Item!=row.Item || lot.World!=world || lot.Hq ||
+                                p.Next>=p.Total.Lots.Length || !ReferenceEquals(p.Total.Lots[p.Next++],lot) ||
+                                !used.Add(lot))return false;
+                            if(previous.TryGetValue(lot.Item,out var last) &&
+                                (last.Unit>lot.Unit || last.Unit==lot.Unit && last.Count!=lot.Count))return false;
+                            previous[lot.Item]=lot;
+                            bought+=lot.Count;
+                            gross+=Inputs.WithTax(lot.Unit,lot.Count);
+                            if(gross>batchCap || bought>9999)return false;
+                        }
+                        if(row.Board!=gross || row.Shop!=Math.Max(0,units-row.Have-bought) ||
+                            bought+row.Shop>9999)return false;
+                        int ready=p.Held+bought+row.Shop;
+                        if(ready<units || row.Item<=19 && ready>9999)return false;
+                        p.Held=ready-units;
+                        p.Shop+=row.Shop;
+                        p.Board+=gross;
+                        cost+=row.Vendor+gross;
+                        if(cost>batchCap || cost>available)return false;
+                        if(row.Item<=19)crystal+=row.Vendor+gross;
+                        else {vendor+=row.Vendor;board+=gross;}
+                    }
+                    available-=cost;
+                    done+=batch.Count;
+                }
+                if(done!=line.Count || vendor!=line.Vendor || board!=line.Board || crystal!=line.Crystal)return false;
+                foreach(var p in parts.Values)
+                {
+                    var n=p.Total;
+                    if(n.Shop!=p.Shop || n.Vendor!=(long)p.Shop*n.Price ||
+                        p.Next!=n.Lots.Length || n.Board!=p.Board ||
+                        !TradePlan.TailFits(n.Item,p.Rate,goal.Total-line.Current-line.Count,p.Held,
+                            n.Price==0 && n.Shop==0 && n.Lots.Length>0 &&
+                            n.Have==inventory.GetValueOrDefault(n.Item,stock.Have(n.Item))
+                                ? n.Lots[^1]:null))return false;
+                    // Do not credit crafted outputs to an unverified later goal.
+                    inventory[n.Item]=inventory.GetValueOrDefault(n.Item,stock.Have(n.Item))-n.Have+p.Held;
+                }
+            }
+            return true;
+        }
+    }
+
+
+    internal static class TradePanel
+    {
+        internal sealed record Row(uint Job,uint Goal,int Min,int Max,int Current,int Target,int Count,
+            string Recipe,long Vendor,long Board,long Crystal,long? Paid,string Note);
+
+        // Keep only the user's navigation here. Prices and achievements always come from this frame.
+        private sealed class View
+        {
+            public bool ByLevel,ShowPaid;
+            public int Group;
+            public uint Focus;
+            public int Key(Row r)=>ByLevel?r.Min:(int)r.Job;
+            public string Name(Row r,bool item)=>ByLevel!=item?$"{r.Min}–{r.Max}":JobName(r.Job);
+            public void Reset(bool byLevel){ByLevel=byLevel;Group=0;Focus=0;}
+        }
+        private static readonly Dictionary<string,View> Views=new();
+        private static string JobName(uint job)=>job switch
+        {
+            8=>"刻木匠",9=>"锻铁匠",10=>"铸甲匠",11=>"雕金匠",
+            12=>"制革匠",13=>"裁衣匠",14=>"炼金术士",15=>"烹调师",_=>"未知职业"
+        };
+
+        // The three quotes are disjoint. A missing component or an uncovered quantity
+        // turns the sum into a subtotal, even if the known components are all free.
+        private struct Bill
+        {
+            public decimal Vendor,Board,Crystal,Paid;
+            public long Done,Target,Count;
+            public int Size,Unpriced,Unpaid,Unread,Complete,Shops,Markets,Crystals;
+            public readonly decimal Plan=>Vendor+Board+Crystal;
+            public readonly string Progress=>Unread>0?(Unread==Size?"未读取":"未读全"):Ratio(Done,Target);
+            public readonly string Money(bool paid)
+            {
+                if(paid)return Unpaid==Size?"无记录":$"{Paid:N0}"+(Unpaid>0?"*":"");
+                if(Complete==0 && Plan==0)return "待估";
+                return $"{Plan:N0}"+(Unpriced>0?"*":"");
+            }
+            public readonly string Share(Bill total,bool paid)=>
+                paid ? (Unpaid==Size?"—":Ratio(Paid,total.Paid)) :
+                    Complete==0 && Plan==0?"—":Ratio(Plan,total.Plan);
+            public void Add(Row r)
+            {
+                Size++;
+                if(r.Paid is long p && p>=0)Paid+=p;else Unpaid++;
+                bool read=r.Current>=0 && r.Target>0;
+                if(read){Target+=r.Target;Done+=Math.Min(r.Current,r.Target);}
+                else Unread++;
+                Count+=Math.Max(r.Count,0);
+                bool quoted=r.Count>0 || (read && r.Current>=r.Target) || r.Vendor>0 || r.Board>0 || r.Crystal>0;
+                if(!read || r.Count!=Math.Max(0,r.Target-r.Current) ||
+                    r.Vendor<0 || r.Board<0 || r.Crystal<0)Unpriced++;
+                if(!quoted)return;
+                if(r.Vendor>=0){Vendor+=r.Vendor;Shops++;}
+                if(r.Board>=0){Board+=r.Board;Markets++;}
+                if(r.Crystal>=0){Crystal+=r.Crystal;Crystals++;}
+                if(r.Vendor>=0 && r.Board>=0 && r.Crystal>=0)Complete++;
+            }
+            public static Bill Sum(IEnumerable<Row> rows)
+            {
+                Bill b=default;
+                foreach(var r in rows)b.Add(r);
+                return b;
+            }
+        }
+        private static string Ratio(decimal n,decimal d)
+        {
+            if(d<=0)return "—";
+            decimal pct=Math.Floor(10000m*n/d)/100m;
+            return n>0 && pct==0?"<0.01%":$"{pct:0.##}%";
+        }
+        private static void Token(string text,bool first=false)
+        {
+            if(!first)NextTo(text,.12f);
+            if(ImGui.CalcTextSize(text).X<=Width)ImGui.TextUnformatted(text);
+            else Text(text);
+        }
+        private static void Sources(Bill b)
+        {
+            string Price(decimal sum,int n)=>n==0?"待估":$"{sum:N0}"+(n<b.Size?"*":"");
+            Token("商店 "+Price(b.Vendor,b.Shops),true);
+            Token("市场材料 "+Price(b.Board,b.Markets));
+            Token("市场晶体 "+Price(b.Crystal,b.Crystals));
+        }
+        private static void Total(Bill b)
+        {
+            Token((b.Unpriced>0?"计划小计 ":"计划合计 ")+b.Money(false),true);
+            Token((b.Unpaid==b.Size?"实付 ":b.Unpaid>0?"实付小计 ":"累计实付 ")+b.Money(true));
+            if(b.Unpriced>0)Token($"{b.Unpriced} 档未全部计入");
+            if(b.Unpaid>0 && b.Unpaid<b.Size)Token($"{b.Unpaid} 档无实付记录");
+        }
+        internal static void Draw(string id,Row[] rows)
+        {
+            if(rows.Length==0){Note("暂无档位报价");return;}
+            Bill total=Bill.Sum(rows);
+            Total(total);
+            if(rows.Length>1)
+            {
+                Row? largest=null;
+                decimal high=0;
+                foreach(var row in rows)
+                {
+                    if(row.Vendor<0 || row.Board<0 || row.Crystal<0)continue;
+                    decimal value=(decimal)row.Vendor+row.Board+row.Crystal;
+                    if(value<=high)continue;
+                    high=value;largest=row;
+                }
+                if(largest is { } peak)
+                {
+                    Token($"最高 · {JobName(peak.Job)} {peak.Min}–{peak.Max} 级",true);
+                    Token($"{high:N0} 金币");
+                    Token("占已计价 "+Ratio(high,total.Plan));
+                }
+            }
+            ImGui.PushID(id);
+            try
+            {
+                if(!ImGui.CollapsingHeader($"费用明细 · {rows.Length} 档###trade"))return;
+                bool partial=total.Unpriced>0 || (total.Unpaid>0 && total.Unpaid<total.Size);
+                if(partial)Note("* 仅计已知金额，占比按已知小计计算。");
+                if(rows.Length==1){Detail(rows[0],total);return;}
+                if(!Views.TryGetValue(id,out var view))
+                {
+                    if(Views.Count>=4)Views.Clear();
+                    Views.Add(id,view=new());
+                }
+                Sources(total);
+                Token("成就 "+total.Progress,true);
+                Token($"计划 {total.Count:N0} 次");
+                Token("金额均为金币");
+                bool slim=Width<23*Em,wide=Width>=36*Em;
+                if(Pill("按职业",!view.ByLevel && view.Group==0))view.Reset(false);
+                NextTo("按等级");
+                if(Pill("按等级",view.ByLevel && view.Group==0))view.Reset(true);
+                if(slim)
+                {
+                    string swap=view.ShowPaid?"看计划":"看实付";
+                    NextTo(swap);
+                    if(Pill(swap))view.ShowPaid=!view.ShowPaid;
+                }
+                if(view.Group!=0 && !rows.Any(r=>view.Key(r)==view.Group))view.Reset(view.ByLevel);
+                bool detail=view.Group!=0;
+                Row[] scope=detail?rows.Where(r=>view.Key(r)==view.Group).ToArray():rows;
+                if(detail)
+                {
+                    var group=Bill.Sum(scope);
+                    Token(view.Name(scope[0],false)+(view.ByLevel?" 级":""),true);
+                    Token("计划 "+group.Money(false));
+                    Token("实付 "+group.Money(true));
+                    if(!scope.Any(r=>r.Goal==view.Focus))view.Focus=scope[0].Goal;
+                }
+                bool level=view.ByLevel!=detail;
+                if(!detail)Note(view.ByLevel?"点等级查看各职业":"点职业查看各等级");
+                else if(!partial)Note("占比按所选全部档位计算");
+                int n=detail?scope.Length:scope.Select(view.Key).Distinct().Count();
+                float lines=wide?ImGui.GetTextLineHeight():2*ImGui.GetTextLineHeight()+ImGui.GetStyle().ItemSpacing.Y;
+                float h=ImGui.GetTextLineHeight()+2*ImGui.GetStyle().CellPadding.Y+
+                    Math.Min(wide?8:slim?4:6,n)*(lines+2*ImGui.GetStyle().CellPadding.Y);
+                var flags=ImGuiTableFlags.ScrollY|ImGuiTableFlags.RowBg|ImGuiTableFlags.BordersInnerV|ImGuiTableFlags.SizingStretchSame;
+                int cols=wide?6:slim?2:3;
+                string table=$"##cost-{view.ByLevel}-{view.Group}-{cols}";
+                if(ImGui.BeginTable(table,cols,flags,new Vector2(0,h)))
+                {
+                    try
+                    {
+                        void Col(string title,float w)=>ImGui.TableSetupColumn(title,ImGuiTableColumnFlags.WidthStretch,w);
+                        if(wide)
+                        {
+                            Col(level?"等级":"职业",4.7f);Col("进度",4.3f);
+                            Col("计划",7.9f);Col("计划占比",4.5f);
+                            Col("实付",7.9f);Col("实付占比",4.5f);
+                        }
+                        else
+                        {
+                            Col(level?"等级·进度":"职业·进度",5.8f);
+                            if(!slim || !view.ShowPaid)Col("计划·占比",8f);
+                            if(!slim || view.ShowPaid)Col("实付·占比",8f);
+                        }
+                        ImGui.TableSetupScrollFreeze(0,1);
+                        ImGui.TableHeadersRow();
+                        void Line(Row r,Bill b)
+                        {
+                            ImGui.TableNextRow(ImGuiTableRowFlags.None,lines+2*ImGui.GetStyle().CellPadding.Y);
+                            if(!ImGui.TableSetColumnIndex(0))return;
+                            ImGui.PushID((int)r.Goal);
+                            try
+                            {
+                                if(ImGui.Selectable(view.Name(r,detail),detail && r.Goal==view.Focus,ImGuiSelectableFlags.SpanAllColumns))
+                                {
+                                    view.Group=view.Key(r);
+                                    view.Focus=r.Goal;
+                                }
+                            }
+                            finally {ImGui.PopID();}
+                            if(wide)ImGui.TableSetColumnIndex(1);
+                            ImGui.TextUnformatted(b.Progress);
+                            void Cell(int col,bool paid)
+                            {
+                                ImGui.TableSetColumnIndex(col);
+                                string amount=b.Money(paid);
+                                if(ImGui.CalcTextSize(amount).X>Width)amount=amount.Replace(",","");
+                                ImGui.TextUnformatted(ImGui.CalcTextSize(amount).X>Width?"点行查看":amount);
+                                if(wide)ImGui.TableSetColumnIndex(col+1);
+                                Note(b.Share(total,paid));
+                            }
+                            Cell(wide?2:1,slim && view.ShowPaid);
+                            if(!slim)Cell(wide?4:2,true);
+                        }
+                        if(detail)
+                        {
+                            foreach(var r in scope.OrderBy(r=>level?r.Min:(int)r.Job))
+                            {Bill b=default;b.Add(r);Line(r,b);}
+                        }
+                        else foreach(var group in scope.GroupBy(view.Key).OrderBy(g=>g.Key))
+                            Line(group.First(),Bill.Sum(group));
+                    }
+                    finally {ImGui.EndTable();}
+                }
+                if(detail)Detail(scope.First(r=>r.Goal==view.Focus),total);
+            }
+            finally {ImGui.PopID();}
+        }
+        private static void Detail(Row focus,Bill total)
+        {
+            Bill item=default;
+            item.Add(focus);
+            Token($"{JobName(focus.Job)} {focus.Min}–{focus.Max} 级",true);
+            Token(item.Unread>0?"成就未读取":$"{item.Done:N0} / {item.Target:N0} 次");
+            if(item.Unread==0)Token(item.Progress);
+            Text("配方　"+(string.IsNullOrWhiteSpace(focus.Recipe)?"待选":focus.Recipe));
+            Token($"计划 {item.Count:N0} 次",true);
+            Token("费用 "+item.Money(false));
+            if(total.Size>1)Token("占总计划 "+item.Share(total,false));
+            Sources(item);
+            if(item.Unpaid==0)
+            {
+                Token("实付 "+item.Money(true),true);
+                if(total.Size>1)Token("占总实付 "+item.Share(total,true));
+            }
+            else if(total.Size>1)Note("本档暂无实付记录");
+            if(item.Unread==0 && item.Count<item.Target-item.Done)
+                Note($"另有 {item.Target-item.Done-item.Count:N0} 次未计入。");
+            else if(item.Unpriced>0 && string.IsNullOrWhiteSpace(focus.Note))
+                Note("报价未齐，尚无完整总价。");
+            if(!string.IsNullOrWhiteSpace(focus.Note))
+                foreach(string part in focus.Note.Split('。',StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    Note(part+"。");
+        }
+    }
+
+    // Candidate rows are never inserted into the regular vendor registry. A
+    // notebook match can identify a formula, never a price or a shop unlock.
+    private sealed partial class Runner
+    {
+        private static bool TradeOffer(Inputs data,uint id,out LongPlan.OfferAt? offer)
+        {
+            offer=null;
+            if(!data.Vendors || id<=19 || !data.Items.TryGetValue(id,out var item) ||
+                item.Id!=id || item.Crystal || item.Stack<1 ||
+                !LongVendors.Shelf(data.CompareShelves).TryGetValue(id,out var listing) ||
+                !data.LongStudy.Offers.TryGetValue(id,out var live) || live.State!=LongPlan.Gate.Open ||
+                live.Vendor!=listing.Merchant || live.Price!=listing.Gil || live.Price is <=0 or >999999999 ||
+                data.Shop.GetValueOrDefault(id)!=live.Price) return false;
+            var merchant=live.Vendor;
+            if(merchant.Quest!=0 && LongNative.Completed(merchant.Quest)!=true ||
+                merchant.ShopQuest!=0 && merchant.ShopQuest!=merchant.Quest && LongNative.Completed(merchant.ShopQuest)!=true ||
+                listing.RowQuest!=0 && listing.RowQuest!=merchant.Quest && LongNative.Completed(listing.RowQuest)!=true)
+                return false;
+            offer=live;return true;
+        }
+
+        private static Dictionary<uint,int> TradeShelf(Inputs data)
+        {
+            var shelf=new Dictionary<uint,int>();
+            foreach(var id in data.LongStudy.Offers.Keys)
+                if(TradeOffer(data,id,out var offer))shelf.Add(id,checked((int)offer!.Price));
+            return shelf;
+        }
+
+        private static bool TradeCandidateRow(Pattern r,Inputs data,out bool high)
+        {
+            high=false;
+            if(r.Id is 0 or >=30000 || LongVendors.Registry.ContainsKey(r.Id) ||
+                !TradeCandidates.Rows.TryGetValue(r.Id,out var signed) || !CountMix.Same(signed,r) ||
+                data.CollectableResults.Contains(r.Output) || !r.Parts.Any(n=>n.Item is >=2 and <=19) ||
+                !r.Parts.Any(n=>n.Item>19)) return false;
+            var dm=DalamudServices.DataManager;
+            if(!dm.GetExcelSheet<Sheet.Recipe>().TryGetRow(r.Id,out var raw) || raw.RowId!=r.Id ||
+                raw.Number==0 || raw.Ingredient.Count!=raw.AmountIngredient.Count || !StockRowMatches(r,raw) ||
+                raw.RequiredQuality!=0 || raw.RequiredCraftsmanship!=0 || raw.RequiredControl!=0 ||
+                raw.QuickSynthCraftsmanship!=0 || raw.QuickSynthControl!=0 || raw.RecipeLevelTable.Value.Stars!=0 ||
+                !dm.GetExcelSheet<Sheet.RecipeLookup>().TryGetRow(r.Output,out var index))return false;
+            uint published=r.Job switch
+            {
+                8=>index.CRP.RowId,9=>index.BSM.RowId,10=>index.ARM.RowId,11=>index.GSM.RowId,
+                12=>index.LTW.RowId,13=>index.WVR.RowId,14=>index.ALC.RowId,15=>index.CUL.RowId,_=>0u
+            };
+            if(published!=r.Id)return false;
+            var table=dm.GetExcelSheet<Sheet.Item>();
+            foreach(uint id in r.Parts.Select(n=>n.Item).Append(r.Output))
+            {
+                if(!data.Items.TryGetValue(id,out var item) || !item.Trade ||
+                    !table.TryGetRow(id,out var actual) || actual.RowId!=id || actual.ItemSearchCategory.RowId==0 ||
+                    actual.IsUntradable || actual.IsUnique || actual.IsCollectable || actual.AlwaysCollectable ||
+                    actual.StackSize!=item.Stack || actual.CanBeHq!=item.CanHq) return false;
+            }
+            high=raw.CanHq && data.Items[r.Output].CanHq;
+            return true;
+        }
+
+        private readonly record struct TradeFormula(Pattern Row,Product Output,LongPlan.Mode Mode,bool First,bool High);
+
+        private static bool TradeContext(Target t,Inputs data,Catalogue book,Bag bag,int floor,int limit)
+        {
+            if(t.Kind!=GoalKind.Count || RepeatRules.For(t.Job,t.Id)!=t || !Catalogue.MatchesCount(t) ||
+                limit is <1 or >LongPlan.BatchLimit || floor<5 || floor>bag.Free || !RepeatRules.Complete(bag) ||
+                data.Route!=Route.Field || data.Local==0 || Gateway.Character==0 || Gateway.World!=data.Local ||
+                Gateway.InTransit)return false;
+            int level=LongNative.Level(t.Job);
+            return level>=t.LevelMin && book.Level==level;
+        }
+
+        private static bool TradeFormulaFor(Target t,Inputs data,Catalogue book,Bag bag,Pattern r,out TradeFormula result)
+        {
+            result=default;
+            if(!RepeatRules.Fits(t,r) || r.Level>book.Level || r.Yield<1 || r.Output is <=19 or >=500000 ||
+                !data.Items.TryGetValue(r.Output,out var output) || output.Id!=r.Output || output.Stack<1 ||
+                output.Crystal || GearCare.Grade(r.Output)>0 || r.Parts.Length==0 ||
+                r.Parts.DistinctBy(n=>n.Item).Count()!=r.Parts.Length ||
+                r.Parts.Any(n=>n.Item is <2 or >=500000 || n.Item==r.Output || n.Count<1 || GearCare.Grade(n.Item)>0 ||
+                    !data.Items.TryGetValue(n.Item,out var p) || p.Id!=n.Item || p.Stack<1 || p.Crystal!=(n.Item<=19) ||
+                    bag.Cells.Values.Any(c=>c.Item==n.Item && (!c.Plain || c.Count>p.Stack))))return false;
+            LongPlan.Mode mode;
+            bool first,high;
+            if(LongVendors.Registry.TryGetValue(r.Id,out var known))
+            {
+                if(!LongVendors.Known(r) || !book.Eligible.Any(x=>CountMix.Same(x,r)) ||
+                    !InventoryMode(t,r,data,out mode,out first) ||
+                    data.LongStudy.High.Contains(r.Id)!=known.Hq)return false;
+                high=known.Hq && output.CanHq && mode!=LongPlan.Mode.Collection;
+            }
+            else
+            {
+                if(!TradeCandidateRow(r,data,out high))return false;
+                mode=LongPlan.QuickAllowed(LongNative.Level)?LongPlan.Mode.Simple:LongPlan.Mode.Manual;
+                first=mode==LongPlan.Mode.Simple && !Gateway.Marked(r.Id);
+            }
+            var actual=first?LongPlan.Mode.Manual:mode;
+            if(MissingRepeatGear(r,actual))return false;
+            if(mode==LongPlan.Mode.Collection)
+            {
+                if(!RepeatAttempt.CanStart(r,actual))return false;
+            }
+            else if(!Gateway.Loaded("GatherBuddyReborn") || !Gateway.HasService("Vulcan"))return false;
+            result=new(r,output,mode,first,high);
+            return true;
+        }
+
+        private static int TradeOutputSlots(TradeFormula formula,Bag bag,int count)=>
+            LongPlan.OutputSlots(bag,formula.Output,formula.Row.Yield,count,formula.High,formula.Mode==LongPlan.Mode.Collection);
+
+        private static TradePlan.Choice[] TradeChoices(Target t,Inputs data,Catalogue book,Bag bag,int floor,int limit)
+        {
+            if(!TradeContext(t,data,book,bag,floor,limit))return [];
+            var choices=new List<TradePlan.Choice>();
+            // Trim removes ordinary, non-shop recipes from Eligible. Book is
+            // the actual published notebook collected by this job's survey.
+            foreach(var group in book.Book.Where(r=>RepeatRules.Fits(t,r) &&
+                (TradeCandidates.Rows.ContainsKey(r.Id) || LongVendors.Registry.ContainsKey(r.Id))).GroupBy(r=>r.Id))
+            {
+                var r=group.First();
+                if(group.Count()!=1 || !TradeFormulaFor(t,data,book,bag,r,out var formula))continue;
+                for(int count=Math.Min(limit,t.Total);count>0;count--)
+                {
+                    int space=bag.Free-floor-TradeOutputSlots(formula,bag,count);
+                    if(space<0)continue;
+                    int minimum=0;
+                    foreach(var n in r.Parts.Where(n=>n.Item>19))
+                    {
+                        int shortage=Math.Max(0,checked(n.Count*count)-bag.Have(n.Item));
+                        minimum=checked(minimum+bag.Slots(data.Items[n.Item],shortage,false));
+                    }
+                    if(minimum>space)continue;
+                    choices.Add(new(r,formula.Output.Name,count,formula.First,space));
+                    break;
+                }
+            }
+            return choices.ToArray();
+        }
+
+        // A local-market lot is ordinary physical inventory at this point.
+        // A missing approved merchant quantity always means zero purchasable.
+        private static LongPlan.Option? TradeSelect(Target t,Progress seen,Inputs data,Catalogue book,Bag bag,
+            int floor,int limit,long cap,uint recipe,IReadOnlyDictionary<uint,int> remaining)
+        {
+            if(recipe==0 || cap<0 || remaining==null || !seen.Valid(t) || seen.Current>=seen.Max ||
+                !TradeContext(t,data,book,bag,floor,limit))return null;
+            var rows=book.Book.Where(r=>r.Id==recipe).Take(2).ToArray();
+            if(rows.Length!=1 || !TradeFormulaFor(t,data,book,bag,rows[0],out var formula))return null;
+            var selected=rows[0];
+            var seller=new Dictionary<uint,LongPlan.OfferAt>();
+            long unit=0;
+            foreach(var n in selected.Parts)
+            {
+                if(!TradeOffer(data,n.Item,out var offer))continue;
+                seller.Add(n.Item,offer!);
+                unit=checked(unit+n.Count*offer!.Price);
+            }
+            // The quoted first step is a single hand craft. Never merge it
+            // with later quick steps, even if there is room and money.
+            if(formula.First)limit=1;
+            cap=Math.Min(cap,bag.Gil);
+            for(int count=Math.Min(limit,seen.Max-seen.Current);count>0;count--)
+            {
+                int slots=TradeOutputSlots(formula,bag,count);
+                if(slots>bag.Free-floor)continue;
+                var lines=new List<LongPlan.Material>();
+                long cost=0;
+                foreach(var n in selected.Parts)
+                {
+                    int need=checked(n.Count*count),held=Math.Min(need,bag.Have(n.Item)),buy=need-held;
+                    var sale=seller.GetValueOrDefault(n.Item);
+                    if(buy>0 && (sale==null || n.Item<=19 || buy>remaining.GetValueOrDefault(n.Item)))break;
+                    long price=sale?.Price??0L;
+                    cost=checked(cost+price*buy);
+                    var item=data.Items[n.Item];
+                    slots=checked(slots+bag.Slots(item,buy,false));
+                    if(cost>cap || slots>bag.Free-floor)break;
+                    lines.Add(new(n.Item,item.Name,need,held,buy,price,sale?.Vendor.Label??"仅用库存"));
+                }
+                if(lines.Count!=selected.Parts.Length)continue;
+                var conditions=seller.Values.Select(x=>x.Vendor).Where(x=>x.Quest!=0)
+                    .Select(x=>x.Label+"《"+x.Unlock+"》").Distinct().ToArray();
+                return new(selected,formula.Output.Name,formula.Mode,formula.First,unit,count,cost,slots,
+                    lines.ToArray(),"",conditions,formula.High);
+            }
+            return null;
+        }
+
+        // Called after RepeatReady's common identity, gear and provider guards.
+        // The first verified hand craft can unlock quick synthesis in this same
+        // batch. No other change of formula, materials or quantity is accepted.
+        private bool TradeReady(RepeatOrder order,LongPlan.Option o)
+        {
+            if(order.Approved is not { } approved || order.Seen is not { } seen || !seen.Valid(order.Goal) ||
+                order.Owner==0 || order.Owner!=Gateway.Character || order.World==0 || order.World!=Gateway.World || Gateway.InTransit ||
+                order.Before<0 || o.Count is <1 or >LongPlan.BatchLimit || o.Count>order.Goal.Total-order.Before ||
+                approved.FirstManual && o.Count!=1 || order.Attempts<0 || order.Attempts>o.Count ||
+                order.VerifiedAttempts!=order.Attempts || seen.Current!=order.Before+order.Attempts ||
+                approved.FirstManual!=o.FirstManual && (!approved.FirstManual || o.FirstManual || order.VerifiedAttempts<1) ||
+                !SameRepeat(approved with {FirstManual=o.FirstManual},o) || o.Unit!=approved.Unit ||
+                o.CanHq!=approved.CanHq || o.Block.Length!=0 || !RepeatRules.Complete(Bag))return false;
+            var data=Catalog.Data;
+            var rows=Catalog.Book.Where(r=>r.Id==o.Recipe.Id).Take(2).ToArray();
+            if(data.Route!=Route.Field || data.Local!=order.World || RepeatRules.For(order.Goal.Job,order.Goal.Id)!=order.Goal ||
+                Catalog.Level!=LongNative.Level(order.Goal.Job) || rows.Length!=1 ||
+                !CountMix.Same(rows[0],o.Recipe) || !RepeatRules.Complete(order.Initial) ||
+                !TradeFormulaFor(order.Goal,data,Catalog,Bag,rows[0],out var current) ||
+                current.Mode!=o.Method || current.First!=o.FirstManual || current.High!=o.CanHq ||
+                o.Needs.Length!=o.Recipe.Parts.Length)return false;
+            long spend=0,unit=0;
+            int slots=TradeOutputSlots(current,order.Initial,o.Count);
+            for(int i=0;i<o.Needs.Length;i++)
+            {
+                var line=o.Needs[i];var part=o.Recipe.Parts[i];
+                int need=checked(part.Count*o.Count),held=Math.Min(need,order.Initial.Have(part.Item));
+                if(line.Item!=part.Item || line.Needed!=need || line.Held!=held || line.Buy!=need-held || line.Unit<0 ||
+                    order.Attempts>0 && Bag.Have(line.Item)<part.Count*(o.Count-order.Attempts))return false;
+                if(line.Unit>0 || line.Buy>0)
+                {
+                    if(!TradeOffer(data,line.Item,out var offer) || line.Unit!=offer!.Price ||
+                        line.Where!=offer.Vendor.Label || line.Buy>0 && !cfg.Vendors)return false;
+                    unit=checked(unit+part.Count*line.Unit);
+                    spend=checked(spend+line.Buy*line.Unit);
+                    slots=checked(slots+order.Initial.Slots(data.Items[line.Item],line.Buy,false));
+                }
+            }
+            return spend==o.Spend && unit==o.Unit && slots==o.Slots &&
+                (order.Attempts>0 || RepeatRules.Goods(order.Initial,Bag,o,false));
+        }
+    }
+
+    private sealed partial class Runner
+    {
+        internal sealed record TradeBill(ulong Owner,uint World,long Opened,TradePlan.Line[] Lines,
+            TradePanel.Row[] Rows,TradePanel.Row[] Forecast,Dictionary<uint,string> Names,
+            int Requested,int Missing,int Count,long Total,string Notice)
+        {
+            internal long Sequence;
+            internal Dictionary<uint,int> Prices=new();
+            internal readonly Dictionary<uint,TradeBill> Standalone=new();
+            internal TradeBill For(uint goal)=>goal!=0 && Standalone.TryGetValue(goal,out var direct)?direct:this;
+            internal bool Clear;
+            internal Bag? Snapshot;
+        }
+
+        private static long TradeCost(TradePlan.NeedLine n)=>checked(n.Vendor+n.Board);
+        private static long TradeCost(TradePlan.Line line)=>checked(line.Vendor+line.Board+line.Crystal);
+        private static long TradeCost(TradePlan.Batch step)=>step.Needs.Sum(n=>TradeCost(n));
+        private static TradePanel.Row TradeRow(TradePlan.Line line,long? paid)
+        {
+            var t=line.Goal;
+            bool priced=line.Count>0 || t.Total==line.Current;
+            return new(t.Job,t.Id,t.LevelMin,t.LevelMax,line.Current,t.Total,line.Count,line.Pick?.Name??"",
+                priced?line.Vendor:-1,priced?line.Board:-1,priced?line.Crystal:-1,paid,line.Note);
+        }
+        private static TradePanel.Row[] TradeStoreRows(LongPlan.Report report,ThousandEstimate.Summary[] bills,Account? history)
+        {
+            var prices=bills.ToDictionary(x=>x.Goal);
+            return report.Rows.Where(r=>r.Goal.Kind==GoalKind.Count).Select(row=>
+            {
+                var t=row.Goal;
+                var b=prices.GetValueOrDefault(t.Id);
+                int count=b?.Left??0;
+                bool done=row.Left==0;
+                var missing=b?.Lines.Where(n=>n.Missing>0).ToArray();
+                bool rare=missing?.Any(n=>n.Item>19)==true,crystal=missing?.Any(n=>n.Item<=19)==true;
+                string name=b?.FirstName??"";
+                if(name.Length==0)name=b?.RefillName??"";
+                if(name.Length==0)name=row.Pick?.Name??"";
+                return new TradePanel.Row(t.Job,t.Id,t.LevelMin,t.LevelMax,t.Total-row.Left,t.Total,count,name,
+                    done?0:b?.Gil??-1,rare?-1:0,crystal?-1:0,history?.Total(t.Id),
+                    done?"已完成":crystal?"晶体需自备":rare?"非店售材料需自备":
+                    count==0?row.Note.Length==0?"未列入这次清单":row.Note:b?.Note??"");
+            }).ToArray();
+        }
+
+        // Only copy sheet-validated primitives to the price worker. It neither reads a
+        // character nor holds any game objects, ledgers, settings or movement capability.
+        private sealed record TradeInput((Target Goal,int Current,TradePlan.Choice[] Choices,long Room)[] Goals,
+            Dictionary<uint,int> Held,Dictionary<uint,int> Shelf,Dictionary<uint,int> Stacks,
+            uint[] Wanted,uint World,long Funds,int Limit);
+        private static TradeInput TradeInputs((Target Goal,int Current,TradePlan.Choice[] Choices,long Room)[] goals,
+            Inputs data,Bag bag,long funds,int limit,uint world)
+        {
+            var ids=goals.SelectMany(x=>x.Choices.SelectMany(r=>r.Recipe.Parts.Select(p=>p.Item))).Distinct().ToArray();
+            var wanted=ids.Where(id=>data.Items.TryGetValue(id,out var p) && p.Id==id && p.Trade)
+                .OrderBy(id=>id>19).ThenBy(id=>id).ToArray();
+            return new(goals,ids.ToDictionary(x=>x,bag.Have),TradeShelf(data),
+                ids.ToDictionary(x=>x,x=>data.Items[x].Stack),wanted,world,funds,limit);
+        }
+        private static TradePlan.Line[] TradeRate(TradeInput input,TradeBooks.Result read,bool unrestricted)
+        {
+            const int maximum=999999999;
+            var rows=unrestricted?input.Goals.Select(g=>(g.Goal,g.Current,g.Choices,(long)maximum)).ToArray():input.Goals;
+            return TradePlan.Build(rows,new(input.Held),new(input.Shelf),
+                read.Books.ToDictionary(x=>x.Key,x=>new List<Offer>(x.Value)),
+                unrestricted?maximum:input.Limit,unrestricted?maximum:input.Funds,
+                unrestricted?maximum:input.Limit,input.World,new(input.Stacks));
+        }
+        private static async Task<(TradeBooks.Result Books,TradePlan.Line[] Lines,TradePlan.Line[] Forecast,
+            (TradePlan.Line Order,TradePlan.Line Forecast)[] Singles)>
+            TradeRead(TradeInput batch,CancellationToken token)
+        {
+            var data=await TradeBooks.Load(batch.World,batch.Wanted,token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            var preview=TradeRate(batch,data,true);
+            token.ThrowIfCancellationRequested();
+            var lines=TradeRate(batch,data,false);
+            token.ThrowIfCancellationRequested();
+            // Price individual goals against the full live bag. A whole-order
+            // leftover is not inventory when a different button starts the run.
+            var singles=new List<(TradePlan.Line,TradePlan.Line)>();
+            foreach(var goal in batch.Goals)
+            {
+                token.ThrowIfCancellationRequested();
+                var input=batch with {Goals=[goal]};
+                singles.Add((TradeRate(input,data,false).Single(),TradeRate(input,data,true).Single()));
+            }
+            return (data,lines,preview,singles.ToArray());
+        }
+    }
+    private sealed partial class Runner
+    {
+        private IEnumerable<int> TradePreview(CountView view,LongPage page,Settings options,LongPlan.Report report,
+            ThousandEstimate.Summary[] order,ThousandEstimate.Summary[] forecast,Bag bag,Inputs data,
+            Dictionary<uint,Catalogue> books,Account? history)
+        {
+            if(history!=null && !history.Valid(view.Owner))history=null;
+            bool ready=history is {Open:null,ReturnWorld:0};
+            var names=data.Items.ToDictionary(p=>p.Key,p=>p.Value.Name);
+            if(!page.UseTrade)
+            {
+                page.Trade=new(view.Owner,view.World,Environment.TickCount64,[],TradeStoreRows(report,order,history),
+                    TradeStoreRows(report,forecast,history),names,0,0,order.Sum(x=>x.Left),order.Sum(x=>x.Gil??0),"");
+                yield break;
+            }
+            view.Status="Quoting";
+            var checks=new List<(Target Goal,int Current,TradePlan.Choice[] Choices,long Room)>();
+            bool shopping=options.Vendors && options.SessionCap>0 && options.GoalCap>0 && options.BatchCap>0;
+            int floor=options.MinFree(bag.Free);
+            foreach(var r in report.Rows.Where(r=>r.Goal.Kind==GoalKind.Count))
+            {
+                var t=r.Goal;
+                if(!view.Rows.TryGetValue(t.Id,out var progress) || !progress.Valid(t) || t.Total-progress.Current!=r.Left ||
+                    !books.TryGetValue(t.Job,out var book))throw new Halt("CountMismatch");
+                var choices=r.Left<=0?Array.Empty<TradePlan.Choice>():TradeChoices(t,data,book,bag,floor,options.LongLimit);
+                long amount=ready && shopping?GoalBands.SpendingRoom(t,options.GoalCap,history!.Total(t.Id)):0;
+                checks.Add((t,progress.Current,choices,Math.Max(0L,amount)));
+                if(checks.Count%3==0)
+                {
+                    yield return 0;
+                    if(!CheckCountIdentity() || page.Dirty)throw new Halt("RouteStale");
+                }
+            }
+            long funds=ready && shopping?Math.Min(options.SessionCap,bag.Gil):0;
+            var input=TradeInputs(checks.ToArray(),data,bag,funds,options.BatchCap,view.World);
+            var token=Token;
+            var job=Task.Run(()=>TradeRead(input,token),token);
+            Track(job);
+            long until=After(65);
+            while(!job.IsCompleted)
+            {
+                Deadline(until);
+                yield return 80;
+                if(!CheckCountIdentity() || page.Dirty)throw new Halt("RouteStale");
+            }
+            if(!job.IsCompletedSuccessfully || !Catalogue.SurveyCurrent(books) || !CheckCountIdentity() || page.Dirty ||
+                !SurveyStable(bag,SurveyBag()))throw new Halt("RouteStale");
+            var (result,selected,projected,singles)=job.GetAwaiter().GetResult();
+            var lines=ready?selected:selected.Select(x=>x with {Pick=null,Count=0,Vendor=0,Board=0,Crystal=0,Needs=[],Steps=[],
+                Note="请先点「核对上次订单」"}).ToArray();
+            var notes=new List<string>();
+            if(!ready)notes.Add("上次交易、返程或账本尚未核实。请先点「核对上次订单」，试算不会结清旧单。");
+            if(!shopping)notes.Add("补货关闭或预算为零，本次只用库存。");
+            if(result.Missing>0)notes.Add($"有 {result.Missing:N0} 种材料没有有效本服报价，已保留可用的商店与库存方案。");
+            if(lines.Length!=checks.Count || projected.Length!=checks.Count || lines.Sum(x=>TradeCost(x))>funds ||
+                !Checkout.Valid(lines,bag,view.World,options.BatchCap,funds,input.Shelf))
+                throw new Halt("Budget");
+            TradePanel.Row[] Rows(TradePlan.Line[] source)=>source.Select(line=>
+            {
+                var detail=TradeRow(line,history?.Total(line.Goal.Id));
+                string reason=detail.Note;
+                for(int at=reason.IndexOf('#');at>=0;at=reason.IndexOf('#',at))
+                {
+                    int end=at+1;
+                    while(end<reason.Length && char.IsAsciiDigit(reason[end]))end++;
+                    if(uint.TryParse(reason.AsSpan(at+1,end-at-1),out uint id) && names.TryGetValue(id,out var name))
+                    {
+                        reason=reason[..at]+name+reason[end..];
+                        at+=name.Length;
+                    }
+                    else at=end;
+                }
+                int guide=TradePlan.OrdinaryLimit(line.Goal);
+                if(line.Count>0 && guide>0)
+                {
+                    long before=(long)guide*line.Count,after=line.Vendor+line.Board;
+                    reason+=$"。同次数普通材料按纯商店价 {before:N0}，本次 {after:N0} 金币";
+                    if(before>after)reason+=$"（含库存抵扣，少 {before-after:N0}，降 {CostShare(before-after,before)}）";
+                }
+                else if(guide==0 && line.Current<line.Goal.Total)reason+="。本档没有可买齐普通材料的商店基准";
+                long regular=0,actual=0;
+                foreach(var n in line.Needs.Where(n=>n.Item>19 && n.Price>0 && n.Lots.Length>0))
+                {
+                    regular+=n.Lots.Sum(o=>(long)n.Price*o.Count);
+                    actual+=n.Board;
+                }
+                if(regular>actual)
+                    reason+=$"。仅比较有店价的市场材料，含税省 {regular-actual:N0} 金币（{CostShare(regular-actual,regular)}）";
+                return detail with {Note=reason.Replace("。。","。")};
+            }).ToArray();
+            page.Trade=new(view.Owner,view.World,Environment.TickCount64,lines,Rows(lines),Rows(projected),names,
+                result.Requested,result.Missing,lines.Sum(x=>x.Count),lines.Sum(x=>TradeCost(x)),string.Join(" ",notes))
+                {Sequence=history?.Sequence??0,Clear=ready,Snapshot=bag,Prices=input.Shelf};
+            foreach(var (single,estimate) in singles)
+            {
+                var one=ready?single:lines.Single(x=>x.Goal.Id==single.Goal.Id);
+                if(!Checkout.Valid([one],bag,view.World,options.BatchCap,funds,input.Shelf))throw new Halt("ResetPlan");
+                page.Trade.Standalone.Add(one.Goal.Id,new(view.Owner,view.World,page.Trade.Opened,[one],Rows([one]),
+                    Rows([estimate]),names,result.Requested,result.Missing,one.Count,TradeCost(one),page.Trade.Notice)
+                    {Sequence=page.Trade.Sequence,Clear=ready,Snapshot=bag,Prices=input.Shelf});
+            }
+            view.Status="Scanning";
+        }
+    }
+    private sealed partial class Runner
+    {
+        // One confirmation covers one character and world. Permissions stay in memory.
+        internal sealed class TradeTicket(ulong owner,uint world)
+        {
+            internal readonly ulong Owner=owner;
+            internal readonly uint World=world;
+            internal readonly Dictionary<uint,TradeGrant> Orders=new();
+            internal long Total=>Orders.Values.Sum(x=>TradeCost(x.Line));
+            internal bool For(ulong who,uint at)=>who!=0 && at!=0 && Owner==who && World==at;
+        }
+        internal sealed class TradeGrant(TradePlan.Line line,long paid,long opened)
+        {
+            internal readonly TradePlan.Line Line=line;
+            internal readonly long Prior=paid,Opened=opened;
+            internal long Used,Charged;
+            internal int Step,Done;
+            internal int Next=>Line.Current+Done;
+            internal int Until=>Line.Current+Line.Count;
+            internal TradePlan.Batch? Batch=>Step>=0 && Step<Line.Steps.Length?Line.Steps[Step]:null;
+            internal long Allowed=>Batch==null?0:TradeCost(Batch)-Charged;
+            internal readonly Dictionary<uint,int> Shop=new();
+            internal readonly Dictionary<uint,int> Consumed=new();
+            internal readonly HashSet<Offer> Bought=new(System.Collections.Generic.ReferenceEqualityComparer.Instance);
+            internal readonly Dictionary<Offer,Offer> Replacement=new(System.Collections.Generic.ReferenceEqualityComparer.Instance);
+            internal readonly Dictionary<Offer,long> Refreshed=new(System.Collections.Generic.ReferenceEqualityComparer.Instance);
+            internal bool Valid(Target target,Progress seen,long billed)=>
+                target==Line.Goal && seen.Valid(target) && seen.Current==Next && Next<Until &&
+                Prior>=0 && Used>=0 && Prior+Used==billed && Line.Pick!=null &&
+                Step>=0 && Batch is {Count:>0} now && Done>=0 && now.Count>ConsumedCrafts &&
+                now.Count-ConsumedCrafts<=Until-Next && TradeCost(Line)>=Used && Charged>=0 && Allowed>=0;
+            internal int ConsumedCrafts;
+            internal int Room=>Batch==null?0:Batch.Count-ConsumedCrafts;
+            internal void Limits()
+            {
+                Shop.Clear();
+                if(Batch==null)return;
+                foreach(var n in Batch.Needs)Shop.Add(n.Item,checked(n.Shop-Consumed.GetValueOrDefault(n.Item)));
+            }
+            internal bool Covers(LongPlan.Option choice)
+            {
+                if(Line.Pick==null || Batch==null || !CountMix.Same(Line.Pick.Recipe,choice.Recipe) ||
+                    choice.Count<1 || choice.Count>Room || choice.Spend<0 || choice.Spend>Allowed ||
+                    choice.Spend>TradeCost(Line)-Used || choice.Needs.Select(n=>n.Item).Distinct().Count()!=choice.Needs.Length)
+                    return false;
+                long sum=0;
+                foreach(var n in choice.Needs)
+                {
+                    var row=Batch.Needs.FirstOrDefault(x=>x.Item==n.Item);
+                    if(row==null || n.Buy<0 || n.Held<0 || n.Held+n.Buy!=n.Needed ||
+                        n.Needed!=choice.Count*choice.Recipe.Parts.Where(x=>x.Item==n.Item).Sum(x=>x.Count) ||
+                        n.Buy>Shop.GetValueOrDefault(n.Item) ||
+                        n.Buy>0 && (n.Item<=19 || n.Unit<=0 || n.Unit!=row.Price))return false;
+                    sum=checked(sum+n.Buy*n.Unit);
+                }
+                return choice.Needs.Length==Batch.Needs.Length && sum==choice.Spend;
+            }
+            internal void Record(LongPlan.Option choice,int count,long bill)
+            {
+                if(!Covers(choice) || bill<0 || bill>choice.Spend || (bill==0)!=(choice.Spend==0) || count<1 || count>choice.Count || Batch==null)
+                    throw new Halt("Recheck");
+                Used=checked(Used+bill);Charged=checked(Charged+bill);
+                foreach(var n in choice.Needs.Where(x=>x.Buy>0))
+                    Consumed[n.Item]=checked(Consumed.GetValueOrDefault(n.Item)+n.Buy);
+                Done+=count;ConsumedCrafts+=count;
+                if(ConsumedCrafts==Batch.Count)
+                {
+                    Step++;Charged=0;ConsumedCrafts=0;
+                    Consumed.Clear();Bought.Clear();Replacement.Clear();Refreshed.Clear();
+                }
+                Limits();
+            }
+        }
+        internal static bool TradeSingle(TradePlan.Line line)
+        {
+            if(line.Pick==null || line.Steps.Length==0 || line.Steps[0] is not {Count:>0} step)return false;
+            return step.Needs.All(n=>n.Have+n.Shop+n.Lots.Sum(o=>o.Count)==step.Count*
+                line.Pick.Recipe.Parts.Where(p=>p.Item==n.Item).Sum(p=>p.Count));
+        }
+        private static TradePlan.Line TradeFirst(TradePlan.Line line)
+        {
+            var step=line.Steps[0];
+            return line with {Steps=[step],Needs=step.Needs,Count=step.Count,Vendor=step.Needs.Where(n=>n.Item>19).Sum(n=>n.Vendor),
+                Board=step.Needs.Where(n=>n.Item>19).Sum(n=>n.Board),Crystal=step.Needs.Where(n=>n.Item<=19).Sum(n=>TradeCost(n))};
+        }
+    }
+    private sealed partial class Runner
+    {
+        internal static TradeTicket? TradePermit(CountView view,Settings options,uint requested=0,bool once=false)
+        {
+            if(view.Long is not {UseTrade:true,Dirty:false,Trade:{Clear:true,Snapshot:{ } bag} quote} ||
+                view.Expired || view.IdentityLost || quote.Owner!=view.Owner || quote.World!=view.World ||
+                view.Owner==0 || view.World==0 || quote.Opened>Environment.TickCount64 || requested==0 && quote.Count<=0 ||
+                quote.Total<0 || quote.Total>options.SessionCap || quote.Total>bag.Gil ||
+                quote.Total>0 && (!options.Vendors || options.GoalCap<=0 || options.BatchCap<=0) ||
+                quote.Lines.Sum(x=>TradeCost(x))!=quote.Total || quote.Lines.Sum(x=>x.Count)!=quote.Count)
+                return null;
+            if(requested!=0)
+            {
+                if(!quote.Standalone.TryGetValue(requested,out var single) || single.Owner!=view.Owner ||
+                    single.World!=view.World || !single.Clear || single.Lines.Length!=1 || !ReferenceEquals(single.Snapshot,bag) ||
+                    single.Total>options.SessionCap || single.Total>bag.Gil || single.Count<=0 ||
+                    single.Lines[0].Count!=single.Count || TradeCost(single.Lines[0])!=single.Total)return null;
+                quote=single;
+            }
+            var ticket=new TradeTicket(view.Owner,view.World);
+            foreach(var row in quote.Lines)
+            {
+                var t=row.Goal;
+                if(row.Count==0 || requested!=0 && requested!=t.Id)continue;
+                if(row.Count<0 || row.Pick==null || row.Steps.Length==0 ||
+                    !view.Rows.TryGetValue(t.Id,out var seen) || !seen.Valid(t) || seen.Current!=row.Current ||
+                    row.Count>seen.Max-seen.Current || !RepeatRules.Fits(t,row.Pick.Recipe) ||
+                    quote.Rows.FirstOrDefault(x=>x.Goal==t.Id) is not {Paid:long paid} ||
+                    paid<0 || once && !TradeSingle(row))return null;
+                var line=once?TradeFirst(row):row;
+                if(TradeCost(line)>Math.Max(0,GoalBands.SpendingRoom(t,options.GoalCap,paid)) ||
+                    line.Steps.Length==0 || line.Steps.Any(b=>b.Count<1 || b.Count>options.LongLimit || TradeCost(b)>options.BatchCap) ||
+                    line.Steps.Sum(b=>TradeCost(b))!=TradeCost(line) || line.Steps.Sum(b=>b.Count)!=line.Count)
+                    return null;
+                var grant=new TradeGrant(line,paid,quote.Opened);
+                grant.Limits();
+                if(!ticket.Orders.TryAdd(t.Id,grant))return null;
+                if(once)break;
+            }
+            if(!Checkout.Valid(ticket.Orders.Values.Select(g=>g.Line).ToArray(),bag,view.World,
+                options.BatchCap,options.SessionCap,quote.Prices))return null;
+            return ticket.Orders.Count>0 && (requested==0 || ticket.Orders.ContainsKey(requested)) &&
+                ticket.Total<=quote.Total?ticket:null;
+        }
+        private TradeGrant? TradeApproval(RepeatOrder order)
+        {
+            if(cfg.Trades is not { } ticket)return null;
+            if(!ThousandActive || !ticket.For(order.Owner,order.World) ||
+                !ticket.Orders.TryGetValue(order.Goal.Id,out var g) || order.Approved==null || !g.Covers(order.Approved))
+                throw new Halt("ResetPlan");
+            return g;
+        }
+        // Keep only a sealed, attributable page or verified production when an
+        // interruption happens between payment and the normal batch checkpoint.
+        // Neither a wallet decrease nor an increased goal counter is a receipt.
+        private bool TradePartial(RepeatOrder order)
+        {
+            if(cfg.Trades==null)return true;
+            if(!ThousandActive || order.Owner==0 || character!=order.Owner ||
+                !cfg.Trades.For(order.Owner,order.World) || !cfg.Trades.Orders.TryGetValue(order.Goal.Id,out var grant) ||
+                Outstanding!=null || ReturnWorld!=0 || saving!=null || purchaseStart!=null || preparing!="" || pending!=null || inMarket || account is not {Open:null,ReturnWorld:0} journal || journal.Owner!=order.Owner ||
+                Gateway.Character!=order.Owner || Gateway.InTransit || Gateway.World!=order.World ||
+                Paid!=Spent || Spent<0)return false;
+            if(Spent==0 && order.VerifiedAttempts==0)return journal.Total(order.Goal.Id)==grant.Prior+grant.Used;
+            if(order.Seen==null || !order.Seen.Valid(order.Goal) || order.Approved==null || order.Choice is not { } choice ||
+                order.StartCost!=grant.Prior+grant.Used || journal.Total(order.Goal.Id)!=order.StartCost+Spent ||
+                order.Before!=grant.Next || order.VerifiedAttempts<0 || order.Attempts!=order.VerifiedAttempts ||
+                order.Seen.Current-order.Before!=order.VerifiedAttempts || order.VerifiedAttempts>choice.Count ||
+                !SameRepeatCoreData(order.Approved,choice) || !grant.Covers(choice) || Spent>choice.Spend)return false;
+            if(order.VerifiedAttempts>0)
+            {
+                if(order.Buying || choice.Spend>0 && Spent==0)return false;
+                grant.Record(choice,order.VerifiedAttempts,Spent);
+                return true;
+            }
+            if(!RepeatRules.Goods(order.Initial,Bag,choice,false))return false;
+            long value=0;
+            var units=new Dictionary<uint,int>();
+            foreach(var n in choice.Needs.Where(n=>n.Buy>0))
+            {
+                int added=Bag.Nq.GetValueOrDefault(n.Item)-order.Initial.Nq.GetValueOrDefault(n.Item);
+                if(added<0 || added>n.Buy || n.Unit<=0)return false;
+                value=checked(value+(long)added*n.Unit);
+                units.Add(n.Item,added);
+            }
+            // Discounts are accepted for a fully verified delivery. With a
+            // partial vendor page require both the amount and the exact units.
+            if(value<Spent || value!=Spent && !RepeatRules.Goods(order.Initial,Bag,choice,true))return false;
+            foreach(var (item,added) in units)
+                grant.Consumed[item]=checked(grant.Consumed.GetValueOrDefault(item)+added);
+            grant.Used=checked(grant.Used+Spent);
+            grant.Charged=checked(grant.Charged+Spent);
+            grant.Limits();
+            return true;
+        }
+        private static bool SameRepeatCoreData(LongPlan.Option a,LongPlan.Option b)=>
+            SameRepeat(a with {FirstManual=b.FirstManual},b);
+
+        private static void TradeComplete(Settings caps,RepeatOrder order,long spent)
+        {
+            if(caps.Trades==null)return;
+            if(!caps.Trades.Orders.TryGetValue(order.Goal.Id,out var grant) || order.Choice==null ||
+                order.Seen==null || grant.Next!=order.Before || order.Seen.Current!=grant.Next+order.Attempts)
+                throw new Halt("Recheck");
+            grant.Record(order.Choice,order.Attempts,spent);
+        }
+    }
+    private sealed partial class Runner
+    {
+        // Re-read the same item after a price change or a long craft. Never walk
+        // past a cheaper ambiguous listing, swap grade, buy extra or raise a cap.
+        internal static Offer? TradeRefresh(Offer expected,IEnumerable<Offer> rows,long now)
+        {
+            var real=rows.Where(x=>x.World==expected.World && x.Item==expected.Item && !x.Hq).ToArray();
+            if(real.Length==0 || real.Length>500 || !Quotes.Valid(expected) || expected.Hq)return null;
+            long best=real.Min(x=>x.Unit);
+            if(best<1 || best>expected.Unit)return null;
+            var first=real.Where(x=>x.Unit==best).ToArray();
+            return first.Length>0 && first.All(x=>Quotes.Valid(x) && x.Count==expected.Count && x.Count==x.TakenCount &&
+                x.Uploaded<=now && x.Uploaded>0 && now-x.Uploaded<=3600000) ? first[0]:null;
+        }
+        private bool TradeClear(TradeGrant grant,ulong owner,uint world)=>
+            Outstanding==null && ReturnWorld==0 && supplyOrder==null && repeat==null &&
+            inMarket==false && operation=="" && preparing=="" && purchaseStart==null && pending==null && saving==null && Paid==0 && Spent==0 &&
+            Gateway.Character==owner && Gateway.World==world && !Gateway.InTransit && !Gateway.Traveling() &&
+            account is {Open:null,ReturnWorld:0} settled && settled.Owner==owner &&
+            settled.Total(grant.Line.Goal.Id)==grant.Prior+grant.Used;
+
+        private IEnumerable<int> TradeSupply(Settings caps,TradeGrant grant,Progress progress,Inputs data,
+            ulong owner,uint world,Bag stock,Offer approved,int allowed,long remainingBill,Action guard)
+        {
+            var t=grant.Line.Goal;
+            var formula=grant.Line.Pick!.Recipe;
+            int attempts=0;
+            while(true)
+            {
+                guard();
+                if(!TradeClear(grant,owner,world) || !grant.Valid(t,progress,account!.Total(t.Id)) ||
+                    !SupplySame(stock,SurveyBag()) || grant.Bought.Contains(approved))throw new Halt("Recheck");
+                long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                long opened=grant.Refreshed.GetValueOrDefault(approved,grant.Opened);
+                var lot=grant.Replacement.GetValueOrDefault(approved,approved);
+                if(attempts>0 || Environment.TickCount64-opened>120000 || lot.Uploaded>now || now-lot.Uploaded>3600000)
+                {
+                    Message="Repricing";
+                    var token=Token;
+                    var update=Task.Run(()=>TradeBooks.Load(world,[approved.Item],token),token);
+                    Track(update);
+                    long until=After(35);
+                    while(!update.IsCompleted){Deadline(until);yield return 100;guard();}
+                    if(!update.IsCompletedSuccessfully || !update.Result.Books.TryGetValue(approved.Item,out var list) ||
+                        TradeRefresh(approved,list,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) is not { } fresh)
+                        throw new Halt("CartRefresh");
+                    lot=fresh;
+                    opened=Environment.TickCount64;
+                    grant.Refreshed[approved]=opened;
+                    grant.Replacement[approved]=fresh;
+                    if(!TradeClear(grant,owner,world) || !SupplySame(stock,SurveyBag()))throw new Halt("Recheck");
+                }
+                long cost=Inputs.WithTax(lot.Unit,lot.Count);
+                long original=Inputs.WithTax(approved.Unit,approved.Count);
+                if(remainingBill<original || remainingBill-original+cost>stock.Gil)throw new Halt("Budget");
+                if(!caps.Vendors || approved.Item!=lot.Item || approved.Hq || lot.Count!=approved.Count ||
+                    approved.World!=world || lot.World!=world || lot.Unit>approved.Unit || lot.Count>allowed ||
+                    cost>grant.Allowed || cost>TradeCost(grant.Line)-grant.Used ||
+                    cost>caps.BatchCap-grant.Charged || cost>caps.SessionCap-ThousandPaid)
+                    throw new Halt("Budget");
+                bool charged=false,retry=false;
+                void PaidLot(int units,long actual)
+                {
+                    if(charged || actual<=0 || actual>cost || units!=lot.Count || !grant.Bought.Add(approved))
+                        throw new Halt("Recheck");
+                    charged=true;
+                    grant.Used+=actual;grant.Charged+=actual;
+                }
+                using(var purchase=BuySupply(caps,t,progress,data,owner,world,stock,formula,lot,cost,allowed,
+                    opened+240000,PaidLot).GetEnumerator())
+                {
+                    while(true)
+                    {
+                        bool next;
+                        try {next=purchase.MoveNext();}
+                        catch(Halt error) when(error.Message=="CartRefresh" && !charged && attempts==0)
+                        {retry=true;break;}
+                        if(!next)break;
+                        yield return purchase.Current;
+                    }
+                }
+                guard();
+                if(!TradeClear(grant,owner,world))throw new Halt("Recheck");
+                if(!retry)
+                {
+                    if(!charged || !grant.Bought.Contains(approved))throw new Halt("Recheck");
+                    yield break;
+                }
+                if(SupplyWaiting)yield break;
+                var arrived=SurveyBag();
+                if(!RestoreContents(stock,arrived) || !RepeatRules.Complete(arrived))throw new Halt("Recheck");
+                stock=arrived;attempts++;
+                yield return 150;
+            }
+        }
+    }
+    private sealed partial class Runner
+    {
+        private sealed class TradeStage
+        {
+            internal bool Rescan;
+            internal bool Bought;
+            internal LongPlan.Option? Option;
+            internal string Skipped="";
+        }
+        // Inventory credits are recomputed against physical stacks after every lot.
+        // A bigger bag than before may reduce a cart. It cannot increase any line.
+        internal static int TradeGap(TradeGrant grant,TradePlan.NeedLine n,int stock)
+        {
+            if(grant.Batch==null || grant.Line.Pick==null || stock<0 || grant.Room<=0)return 0;
+            var recipe=grant.Line.Pick.Recipe;
+            int rate=recipe.Parts.Where(p=>p.Item==n.Item).Sum(p=>p.Count);
+            if(rate<1)return 0;
+            long permitted=rate*(long)(grant.Line.Goal.Total-grant.Next)-stock;
+            long current=(long)grant.Room*rate-stock;
+            if(current<=0 || permitted<=0)return 0;
+            long used=n.Lots.Where(o=>grant.Bought.Contains(o)).Sum(o=>(long)o.Count);
+            long excess=Math.Max(0,stock-(n.Have+used-(long)grant.ConsumedCrafts*rate+
+                grant.Consumed.GetValueOrDefault(n.Item)));
+            long remaining=n.Lots.Sum(o=>(long)o.Count)-used;
+            return (int)Math.Clamp(Math.Min(permitted,remaining-Math.Max(0,excess-grant.Shop.GetValueOrDefault(n.Item))),0,9999);
+        }
+        private IEnumerable<int> TradeNext(Settings caps,TradeGrant grant,Progress progress,Inputs data,
+            Catalogue book,ulong owner,uint world,Bag stock,Action guard,TradeStage back)
+        {
+            guard();
+            var t=grant.Line.Goal;
+            if(caps.Trades is not { } ticket || !ticket.For(owner,world) ||
+                !ticket.Orders.TryGetValue(t.Id,out var same) || !ReferenceEquals(grant,same) ||
+                account is not {Open:null,ReturnWorld:0} history || history.Owner!=owner ||
+                !grant.Valid(t,progress,history.Total(t.Id)) || grant.Batch is not { } step ||
+                grant.Line.Pick==null || !SupplySame(stock,SurveyBag()))throw new Halt("ResetPlan");
+            long available=Math.Min(grant.Allowed,Math.Min(TradeCost(grant.Line)-grant.Used,
+                Math.Min(Math.Max(0L,caps.BatchCap-grant.Charged),Math.Min(caps.SessionCap-ThousandPaid,
+                GoalBands.SpendingRoom(t,caps.GoalCap,history.Total(t.Id))))));
+            if(available<0)throw new Halt("Budget");
+            grant.Limits();
+            var recipe=grant.Line.Pick.Recipe;
+            int floor=caps.MinFree(stock.Free);
+            if(!TradeContext(t,data,book,stock,floor,caps.LongLimit) ||
+                !book.Book.Any(row=>CountMix.Same(row,recipe)) ||
+                !TradeFormulaFor(t,data,book,stock,recipe,out var current) || current.First && grant.Room!=1)
+            {back.Skipped="RepeatUnavailable";yield break;}
+            // Validate the entire remaining batch before paying for any of it.
+            int free=stock.Free-floor-TradeOutputSlots(current,stock,grant.Room);
+            long planned=0;
+            var shelf=TradeShelf(data);
+            Offer? selected=null;
+            int max=0;
+            foreach(var n in step.Needs)
+            {
+                if(!data.Items.TryGetValue(n.Item,out var item))throw new Halt("ResetPlan");
+                int have=stock.Have(n.Item);
+                int allowed=TradeGap(grant,n,have);
+                int total=0;
+                foreach(var o in n.Lots)
+                {
+                    if(grant.Bought.Contains(o))continue;
+                    if(o.Count>allowed-total)break;
+                    planned=checked(planned+Inputs.WithTax(o.Unit,o.Count));
+                    if(selected==null){selected=o;max=allowed;}
+                    total+=o.Count;
+                }
+                int need=grant.Room*recipe.Parts.Where(p=>p.Item==n.Item).Sum(p=>p.Count);
+                int shop=Math.Max(0,need-have-total);
+                if(shop>grant.Shop.GetValueOrDefault(n.Item) ||
+                    shop>0 && (!shelf.TryGetValue(n.Item,out int price) || price<=0 || price!=n.Price))
+                {back.Skipped="CartRefresh";yield break;}
+                planned=checked(planned+(long)shop*n.Price);
+                if(item.Crystal && (shop!=0 || have+total>9999))throw new Halt("ResetPlan");
+                free-=stock.Slots(item,checked(total+shop),false);
+            }
+            if(planned>available || planned>stock.Gil || planned>caps.SessionCap-ThousandPaid)
+            {back.Skipped="Budget";yield break;}
+            if(free<0){back.Skipped="Space";yield break;}
+            if(selected!=null)
+            {
+                if(!Gateway.HasOmniMarketApi()){back.Skipped="MarketBusy";yield break;}
+                using(var go=TradeSupply(caps,grant,progress,data,owner,world,stock,selected,max,planned,guard).GetEnumerator())
+                {
+                    while(true)
+                    {
+                        bool more;
+                        try{more=go.MoveNext();}
+                        catch(Halt h) when(h.Message is "CartRefresh" or "SupplySeller" or "Budget")
+                        {
+                            // Exception filters precede the inner iterator's finally.
+                            // Re-read purchase state after it returned its reservation.
+                            if(!TradeClear(grant,owner,world))throw;
+                            back.Skipped=h.Message;yield break;
+                        }
+                        if(!more)break;
+                        yield return go.Current;
+                    }
+                }
+                if(SupplyWaiting && !grant.Bought.Contains(selected)){back.Rescan=true;yield break;}
+                back.Bought=true;
+                yield break;
+            }
+            var picked=TradeSelect(t,progress,data,book,stock,floor,Math.Min(caps.LongLimit,grant.Room),
+                Math.Min(stock.Gil,available),recipe.Id,grant.Shop);
+            if(picked==null){back.Skipped="RepeatNoRoute";yield break;}
+            if(!grant.Covers(picked) || picked.Spend>available)throw new Halt("ResetPlan");
+            back.Option=picked;
+        }
+    }
+    private sealed partial class Runner
+    {
+        private bool TradeKStart(Settings options,CountView view,uint job,uint requested,bool clean,bool oneBatch,bool whole)
+        {
+            var ticket=TradePermit(view,options,requested,oneBatch);
+            if(ticket==null || !ticket.For(Gateway.Character,Gateway.World) ||
+                ticket.Orders.Values.Any(g=>job!=0 && g.Line.Goal.Job!=job || !IsThousand(g.Line.Goal)))return false;
+            if(ticket.Orders.Values.Any(g=>LongVendors.Registry.GetValueOrDefault(g.Line.Pick!.Recipe.Id)?.Collection!=true) &&
+                !VulcanAvailable()){ProviderIssue="VulcanRequired";return false;}
+            var costs=ticket.Orders.ToDictionary(k=>k.Key,k=>TradeCost(k.Value.Line));
+            var ends=ticket.Orders.ToDictionary(k=>k.Key,k=>k.Value.Until);
+            var approved=options.Copy();
+            approved.SessionCap=checked((int)ticket.Total);
+            approved.Trades=ticket;
+            KEndSupply();
+            int index=0;
+            foreach(var (id,g) in ticket.Orders)
+            {
+                uint formula=g.Line.Pick!.Recipe.Id;
+                quotedOrder[id]=++index;
+                crystalPaths[id]=new(formula,g.Until,formula);
+                shopRemaining[id]=g.Line.Needs.Where(n=>n.Shop>0).ToDictionary(n=>n.Item,n=>(long)n.Shop);
+            }
+            acceptedEnds=ends;acceptedCosts=costs;stopAtBatch=oneBatch;wholeQuote=whole;
+            firstLimits=ticket.Orders.ToDictionary(k=>k.Key,k=>k.Value.Room);
+            int unrouted=view.Rows.Values.Count(p=>p.Current<p.Max && (requested==0 || requested==p.Id) &&
+                ends.GetValueOrDefault(p.Id)<p.Max);
+            if(job==0 && requested==0 && !oneBatch)
+                unrouted+=Math.Max(0,GoalBands.TotalBands-view.Rows.Count);
+            if(!BeginThousand(approved,costs.Count,clean,full:false))
+            {
+                KEndSupply();firstLimits.Clear();acceptedCosts=null;acceptedEnds=null;stopAtBatch=false;
+                return false;
+            }
+            KAuthorized=approved.SessionCap;KCrystalPaid=KCrystalLimit=0;crystalStatus="";
+            receiptOwner=Gateway.Character;initialK=0;billedGoal=0;
+            KUnrouted=unrouted;
+            // Keep the progress timer independent of the former shop bill.
+            clock.Start(Environment.TickCount64);timePlan.Clear();timedOrder=null;
+            displayed=Scheduled=0;nextSample=0;
+            foreach(var (id,grant) in ticket.Orders)
+            {
+                Scheduled=checked(Scheduled+grant.Line.Count);
+                timePlan[id]=(grant.Line.Count,null);
+            }
+            return true;
+        }
+    }
+    private sealed partial class Runner
+    {
+        private Account? displayedLedger;
+        private (uint Job,uint Goal,int Min,int Max,long Paid)[] paidByLevel=[];
+        private long paidOverall;
+        internal long CountPaid
+        {
+            get
+            {
+                if(account is not { } ledger || ledger.Owner==0 || Gateway.Character!=ledger.Owner || Gateway.InTransit)
+                {displayedLedger=null;paidByLevel=[];paidOverall=0;return 0;}
+                if(!ReferenceEquals(displayedLedger,ledger))
+                {
+                    paidByLevel=Enumerable.Range(8,8).SelectMany(job=>GoalBands.ForJob((uint)job))
+                        .Select(t=>(Job:t.Job,Goal:t.Id,Min:t.LevelMin,Max:t.LevelMax,Paid:ledger.Total(t.Id)))
+                        .Where(x=>x.Paid>0).ToArray();
+                    paidOverall=paidByLevel.Sum(x=>x.Paid);
+                    displayedLedger=ledger;
+                }
+                return paidOverall;
+            }
+        }
+        internal (uint Job,uint Goal,int Min,int Max,long Paid)[] CountDetails=>CountPaid>0?paidByLevel:[];
+    }
+    private int paidGroup;
+    private bool paidByJob;
+    private static string CostShare(long paid,long total)
+    {
+        if(total<=0)return "—";
+        decimal value=decimal.Floor(10000m*paid/total)/100m;
+        return value==0 && paid>0?"<0.01%":$"{value:0.##}%";
+    }
+    private static string CostJob(uint id)=>id switch
+    {
+        8=>"刻木匠",9=>"锻铁匠",10=>"铸甲匠",11=>"雕金匠",12=>"制革匠",13=>"裁衣匠",14=>"炼金术士",15=>"烹调师",_=>"未知"
+    };
+    private void ShowCountCosts(Runner s)
+    {
+        long total=s.CountPaid;
+        if(total<=0)return;
+        var peak=s.CountDetails.MaxBy(r=>r.Paid);
+        TradeToken($"实付最高 · {CostJob(peak.Job)} {peak.Min}–{peak.Max} 级",true);
+        TradeToken($"{peak.Paid:N0} 金币");TradeToken("占累计 "+CostShare(peak.Paid,total));
+        if(!ImGui.CollapsingHeader($"分档实付 · {total:N0} 金币###tradePaidActual"))return;
+        ImGui.PushID("paidActual");
+        try
+        {
+            Note("当前角色千次制作累计材料费，含已结算的交易税。占比按下列档位的实付合计计算。传送费另计。");
+            if(Pill("按等级",!paidByJob)){paidByJob=false;paidGroup=0;}
+            NextTo("按职业");
+            if(Pill("按职业",paidByJob)){paidByJob=true;paidGroup=0;}
+            var groups=s.CountDetails.GroupBy(r=>paidByJob?(int)r.Job:r.Min)
+                .OrderByDescending(g=>g.Sum(x=>x.Paid)).ToArray();
+            if(!groups.Any(g=>g.Key==paidGroup))paidGroup=0;
+            foreach(var g in groups)
+            {
+                if(paidGroup!=0 && paidGroup!=g.Key)continue;
+                long sum=g.Sum(x=>x.Paid);
+                var first=g.First();
+                string label=paidByJob?CostJob(first.Job):$"{first.Min}–{first.Max} 级";
+                ImGui.PushID(g.Key);
+                try
+                {
+                    if(Pill(label,paidGroup==g.Key))paidGroup=paidGroup==g.Key?0:g.Key;
+                    TradeToken($"{sum:N0} 金币");TradeToken(CostShare(sum,total));
+                    if(paidGroup==g.Key)
+                    {
+                        foreach(var row in g.OrderByDescending(x=>x.Paid))
+                        {
+                            TradeToken(paidByJob?$"{row.Min}–{row.Max} 级":CostJob(row.Job),true);
+                            TradeToken($"{row.Paid:N0} 金币");TradeToken(CostShare(row.Paid,total));
+                        }
+                        if(Pill("返回全部"))paidGroup=0;
+                    }
+                }
+                finally {ImGui.PopID();}
+            }
+        }
+        finally {ImGui.PopID();}
+    }
     internal static class LongPlan
     {
         // A player batch can span several vendor receipts and native synthesis windows.
@@ -1664,6 +4106,66 @@ public sealed class CraftThousand : OmniModuleBase
         internal sealed record Sale(LongPlan.Vendor Merchant,uint Subrow,uint State,long Gil,uint RowQuest=0);
         internal sealed record Entry(Pattern Recipe,bool Quick,bool Hq,bool Collection);
         internal static readonly Dictionary<uint,Sale> Listings=Prices();
+        // Ordinary gil shelves for confirmed trade candidates only. Keep
+        // notebook and original vendor-only orders on Listings.
+        internal static readonly Dictionary<uint,Sale> TradeListings=TradePrices();
+        private static readonly Dictionary<uint,Sale> Combined=Listings.Concat(TradeListings).ToDictionary(p=>p.Key,p=>p.Value);
+        internal static Dictionary<uint,Sale> Shelf(bool compare)=>compare?Combined:Listings;
+        private static Dictionary<uint,Sale> TradePrices()
+        {
+            var rows=new Dictionary<uint,Sale>();
+            void Add(LongPlan.Vendor v,params (uint Item,uint Subrow,long Price)[] offers)
+            {
+                foreach (var t in offers) rows.Add(t.Item,new(v,t.Subrow,100,t.Price));
+            }
+            Add(new(262170,"行会供应商 · 奥丝吉丝"),
+                (5292,9,15));
+            Add(new(262172,"利姆萨上层甲板 · 斯密德海穆尔"),
+                (5258,4,7),(5361,0,9));
+            Add(new(262173,"利姆萨上层甲板 · 斯姆尔维布"),
+                (5062,5,9));
+            Add(new(262174,"利姆萨上层甲板 · 乔西"),
+                (4808,11,4),(4828,6,4),(4830,9,13),(5498,0,3),(5515,4,14));
+            Add(new(262175,"乌尔达哈来生回廊 · 琪琪玛"),
+                (5318,9,4),(5342,4,9));
+            Add(new(262176,"行会供应商 · 爱斯坦"),
+                (5110,1,20),(5128,3,68),(5129,5,68),(5131,4,68),(5132,6,68));
+            Add(new(262177,"乌尔达哈来生回廊 · 艾丝米奈特"),
+                (4876,30,18),(5269,6,18),(5383,1,12),(5488,23,14),(5495,24,19),
+                (5509,18,7),(5513,31,9),(5557,25,24));
+            Add(new(262182,"格里达尼亚旧街 · 奥·洛约德"),
+                (4862,29,10),(5433,16,9),(5470,18,8));
+            Add(new(262210,"鱼商 · 荷拉斯菲斯"),
+                (4879,8,36),(4930,3,10),(4935,6,18));
+            Add(new(262211,"利姆萨上层甲板 · 乔·兰玛雅"),
+                (5447,1,224),(5455,0,375),(5526,4,216));
+            Add(new(262422,"海雾村 · 素材商人"),
+                (5367,2,78),(5471,15,64));
+            Add(new(262509,"伊修加德砥柱层 · 帕德维莱"),
+                (12882,0,1485),(12943,1,1893),(12944,3,3370));
+            Add(new(262692,"南萨纳兰 · 蜥蜴人族杂用商人",66754,"灰烬一党",66754),
+                (5073,7,610),(5089,11,617),(5093,6,313),(5099,10,583));
+            Add(new(262693,"黑衣森林东部林区 · 妖精族杂用商人",66789,"某博物学家的烦恼",66789),
+                (5326,3,169),(5327,5,411));
+            rows.Add(5360,new(new(262693,"黑衣森林东部林区 · 妖精族杂用商人",66790,"任务 66790",66789),8,100,259,66790));
+            Add(new(262694,"拉诺西亚外地 · 地灵族杂用商人",66857,"反抗之火？",66857),
+                (5493,3,73));
+            Add(new(262695,"西拉诺西亚 · 鱼人族杂用商人",66911,"光荣之地的血族",66911),
+                (6149,8,84));
+            rows.Add(5373,new(new(262696,"黑衣森林北部林区 · 鸟人族杂用商人",67025,"来自格里达尼亚的少年",67023),9,100,470,67025));
+            rows.Add(12891,new(new(262697,"阿巴拉提亚云海 · 商人鲁纳瓦努",67702,"任务 67702",67701),2,100,468,67702));
+            rows.Add(5527,new(new(262698,"龙堡参天高地 · 做买卖",67792,"任务 67792",67791),5,100,103,67792));
+            Add(new(262699,"翻云雾海 · 贪吃的莫古姆力",67856,"任务 67856",67856),
+                (12539,1,843));
+            Add(new(262862,"黄金港 · 白橿"),
+                (19847,1,514));
+            Add(new(263034,"田园郡 · 素材商人"),
+                (12522,16,2930),(12524,8,2692),(12526,11,2958),(12581,2,2592),(12588,22,3417),
+                (12595,26,1998),(12605,39,2408));
+            Add(new(263035,"神拳痕 · 素材商人"),
+                (19909,37,1518),(19943,7,3264),(19978,24,2294),(19984,28,2442));
+            return rows;
+        }
         private static Dictionary<uint,Sale> Prices()
         {
             var items=new Dictionary<uint,Sale>();
@@ -3206,6 +5708,7 @@ public sealed class CraftThousand : OmniModuleBase
         internal static bool CrystalWorld(uint home,uint at,uint back)=>
             home is >0 and <=65535 && at is >0 and <=65535 && back==(home==at?0u:home);
         internal static bool CrystalShape(Charge o)=>
+            !SupplyMarked(o) &&
             o is {Source:"Market",Batch:1,Split:"",Destination:0,RetainerHop:false,UnattributedChange:false,
                 MarketLots:{Length:>1 and <=13000},Operation:{Length:<=1024},World:>0 and <=65535,
                 Amount:>0,Balance:>0 and <=999999999,Lines:[{High:false,Hq:0,Nq:>=0 and <9999,
@@ -3222,8 +5725,55 @@ public sealed class CraftThousand : OmniModuleBase
                 From:>0 and <=65535,World:>0 and <=65535,Destination:>0 and <=65535,
                 Balance:>=0 and <=999999999} && c.World!=c.Destination && CrystalTarget(c.Goal)!=null &&
             Guid.TryParseExact(c.Request,"N",out var request) && request!=Guid.Empty;
+        internal static bool SupplyMarked(Charge o)=>
+            o!=null && (o.SupplyRecipe!=0 || o.SupplyUnit!=0 || o.SupplyStamp!=null);
+        // Never infer a supply purchase merely from a goal number or an
+        // ingredient. Verify the exact recipe independently of the active run.
+        internal static bool SupplyShape(Charge o)
+        {
+            if(o is {TradeVendorRecipe:>0})return false;
+            if(o is not {Source:"Market",Batch:1,From:>0 and <=65535,Split:"",Destination:0,
+                RetainerHop:false,UnattributedChange:false,Operation:{Length:<=1024},
+                SupplyRecipe:>0,SupplyUnit:>0 and <=999999999,SupplyStamp:{Length:64},
+                Balance:>0 and <=999999999,Amount:>0,Lines:[{High:false,Item:>=2 and <500000,
+                    Hq:>=0,Nq:>=0,Count:>0 and <=9999} row]} ||
+                o.World!=o.From || o.Amount>o.Balance || o.Amount<o.SupplyUnit*row.Count ||
+                row.Ceiling!=o.Amount || row.Item<=19 && (row.Hq!=0 || row.Nq>9999-row.Count) ||
+                (long)row.Nq+row.Hq+row.Count>int.MaxValue ||
+                !Guid.TryParseExact(o.Request,"N",out var id) || id==Guid.Empty ||
+                o.Operation!=o.Operation.Trim() || o.Operation.Any(char.IsControl) ||
+                o.SupplyStamp.Any(c=>c is not (>= 'A' and <= 'F' or >= '0' and <= '9')) ||
+                o.MarketLots!=FormattableString.Invariant($"{row.Count}:{o.Amount}") ||
+                !Goals.TryGetValue(o.Goal,out var goal) ||
+                !GoalBands.ForJob(goal.Job).Any(t=>GoalBands.Matches(t,goal)))return false;
+            var formula=TradeCandidates.Rows.GetValueOrDefault(o.SupplyRecipe) ??
+                LongVendors.Registry.GetValueOrDefault(o.SupplyRecipe)?.Recipe;
+            return formula!=null && formula.Id==o.SupplyRecipe && Fits(goal,formula) &&
+                formula.Parts.Any(x=>x.Item==row.Item && x.Count>0);
+        }
+        internal static bool SupplyOrder(Charge o)=>SupplyShape(o) && SpentListings.ValidRecord(o);
+        // Only the ordered NQ stack or crystal can change. The original target
+        // counts and wallet are kept explicitly on the voucher.
+        internal static string SupplyInventory(Bag stock,uint item)
+        {
+            if(!Complete(stock))throw new Halt("Recheck");
+            var bytes=JsonSerializer.SerializeToUtf8Bytes(new {
+                Cells=stock.Cells.Where(p=>p.Value.Item!=item || p.Value.High).OrderBy(p=>p.Key),
+                Collectables=stock.Collectables.OrderBy(p=>p.Key),
+                Crystals=stock.Nq.Where(p=>p.Key is >=2 and <=19 && p.Key!=item).OrderBy(p=>p.Key)
+            });
+            return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+        }
+        internal static bool SupplyStock(Charge held,Bag stock,bool delivered)=>
+            SupplyOrder(held) && Complete(stock) && stock.Gil==held.Balance-(delivered?held.Amount:0) &&
+            (delivered?held.Operation.Length!=0 && held.Received(stock):held.SameBag(stock)) &&
+            SupplyInventory(stock,held.Lines[0].Item)==held.SupplyStamp;
+
         internal static bool Held(Charge o)
         {
+            if(o.TradeVendorRecipe!=0 && (o.Source is not ("Vendor" or "Remote") ||
+                o.RetainerHop || o.MarketLots!="" || o.Split!=""))return false;
+            if(SupplyMarked(o))return SupplyOrder(o);
             if (o.Source=="Travel" && !o.RetainerHop) return CrystalTravel(o);
             if (o.Source=="Market") return CrystalOrder(o);
             if (o.RetainerHop) return Goal(o.Goal) && RetainerRoute.Hop(o);
@@ -3243,10 +5793,19 @@ public sealed class CraftThousand : OmniModuleBase
                 if (line==null || !ids.Add(line.Item) || line.High || line.Item<=19 ||
                     line.Count<=0 || line.Count>LongPlan.BuyLimit-units || line.Nq<0 || line.Hq<0 ||
                     (long)line.Nq+line.Hq+line.Count>int.MaxValue ||
-                    !LongVendors.Listings.TryGetValue(line.Item,out var sale) || sale.Gil<=0 ||
+                    !LongVendors.Shelf(o.TradeVendorRecipe!=0).TryGetValue(line.Item,out var sale) || sale.Gil<=0 ||
                     sale.Gil>999999999 || line.Ceiling!=sale.Gil*line.Count) return false;
                 cost+=line.Ceiling;
                 units+=line.Count;
+            }
+            if(o.TradeVendorRecipe!=0)
+            {
+                return cost==o.Amount && goal.Kind==GoalKind.Count &&
+                    !LongVendors.Registry.ContainsKey(o.TradeVendorRecipe) &&
+                    TradeCandidates.Rows.TryGetValue(o.TradeVendorRecipe,out var formula) &&
+                    formula.Id==o.TradeVendorRecipe && Fits(goal,formula) &&
+                    o.Lines.All(l=>formula.Parts.Where(n=>n.Item==l.Item).Sum(n=>(long)n.Count)*LongPlan.BatchLimit>=
+                        (long)l.Nq+l.Hq+l.Count);
             }
             return cost==o.Amount && LongVendors.Registry.Values.Any(e=>Fits(goal,e.Recipe) &&
                 (goal.Kind!=GoalKind.Quality || e.Hq && !e.Collection) &&
@@ -5349,7 +7908,7 @@ public sealed class CraftThousand : OmniModuleBase
         {
             rows=new();
             if (charge.Source!="Market" || charge.Split!="" ||
-                charge.Goal is not (>=2166 and <=2173) && !Account.RestorePrice(charge) && !RepeatRules.CrystalShape(charge) ||
+                charge.Goal is not (>=2166 and <=2173) && !Account.RestorePrice(charge) && !RepeatRules.SupplyShape(charge) && !RepeatRules.CrystalShape(charge) ||
                 charge.Destination!=0 || charge.Lines is not [{Count:>0 and <=9999} line] ||
                 charge.Amount<=0 || line.Ceiling!=charge.Amount ||
                 charge.MarketLots is not {Length:>0 and <=13000} text) return false;
@@ -8284,6 +10843,18 @@ public sealed class CraftThousand : OmniModuleBase
     {
         [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
         public bool RetainerHop {get;init;}
+        // A merchant line from the local-market candidate pool must identify
+        // its exact published recipe. Legacy receipts never acquire this field.
+        [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        public uint TradeVendorRecipe {get;init;}
+        // The local supply voucher travels with this single reservation. Old
+        // notebook, merchant and crystal receipts have none of these fields.
+        [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        public uint SupplyRecipe {get;init;}
+        [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        public long SupplyUnit {get;init;}
+        [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        public string? SupplyStamp {get;init;}
         internal bool SameBag(Bag bag) => Lines.All(l =>
             bag.Nq.GetValueOrDefault(l.Item)==l.Nq && bag.Hq.GetValueOrDefault(l.Item)==l.Hq);
         internal bool Received(Bag bag) => Lines.Length>0 && Lines.All(l =>
@@ -8450,6 +11021,25 @@ public sealed class CraftThousand : OmniModuleBase
         {
             if (!CrystalVisitValid(open)) throw new Halt("AccountError");
             bool repeatGoal=RepeatRules.Goal(goal);
+            if(open is {TradeVendorRecipe:>0} && (!RepeatRules.Held(open) || open.Goal!=goal || debit!=0) ||
+                open!=null && Open!=null && open.TradeVendorRecipe!=Open.TradeVendorRecipe ||
+                Open is {TradeVendorRecipe:>0} previousVendor &&
+                    (!RepeatRules.Held(previousVendor) || previousVendor.Goal!=goal ||
+                    open!=null && (!previousVendor.Lines.SequenceEqual(open.Lines) ||
+                        previousVendor.Operation!="" && previousVendor.Operation!=open.Operation ||
+                        previousVendor.UnattributedChange && !open.UnattributedChange ||
+                        (previousVendor with {Lines=open.Lines,Operation=open.Operation,
+                            UnattributedChange=open.UnattributedChange})!=open)))
+                throw new Halt("AccountError");
+            // A pending local lot may be linked once, released with no debit,
+            // or paid in full on its own goal. It is never a partial purchase.
+            if(open!=null && RepeatRules.SupplyMarked(open) &&
+                    (ReturnWorld!=0 || !RepeatRules.SupplyOrder(open) || Open!=null && !RepeatRules.SupplyMarked(Open)) ||
+                Open is { } priorLot && RepeatRules.SupplyMarked(priorLot) &&
+                    (ReturnWorld!=0 || !RepeatRules.SupplyOrder(priorLot) ||
+                    debit!=0 && (debit!=priorLot.Amount || priorLot.Operation.Length==0) ||
+                    open!=null && (priorLot.Operation.Length!=0 && priorLot.Operation!=open.Operation ||
+                        (priorLot with {Operation=open.Operation})!=open)))throw new Halt("AccountError");
             if (repeatGoal && open is {Source:"Market"} pendingMarket &&
                 !RepeatRules.CrystalWorld(pendingMarket.From,pendingMarket.World,ReturnWorld))
                 throw new Halt("AccountError");
@@ -8498,6 +11088,8 @@ public sealed class CraftThousand : OmniModuleBase
                 o.Operation is {Length:<=1024} && o.Balance>=0 && o.Amount>=0 && o.Lines!=null &&
                 o.Lines.All(l=>l!=null && l.Item>0 && l.Count>0 && l.Nq>=0 && l.Hq>=0 && l.Ceiling>=0) &&
                 o.Lines.Select(l=>l.Item).Distinct().Count()==o.Lines.Length &&
+                (!RepeatRules.SupplyMarked(o) || ReturnWorld==0 && RepeatRules.SupplyOrder(o)) &&
+                (o.TradeVendorRecipe==0 || RepeatRules.Held(o)) &&
                 (o.MarketLots=="" || SpentListings.ValidRecord(o)) &&
                 (o.Source is "Market" or "Remote"?o.Lines.Length==1:o.Source!="Vendor" || o.Lines.Length>0)));
     }
@@ -11259,7 +13851,8 @@ public sealed class CraftThousand : OmniModuleBase
             var source=data.LongStudy;
             var GateFor=ShopUnlocks();
             int scan=0;
-            foreach (var (id,row) in LongVendors.Listings)
+            var shelf=LongVendors.Shelf(data.CompareShelves);
+            foreach (var (id,row) in shelf)
                 if (data.Items.ContainsKey(id) && data.Vendors)
                     source.Offers[id]=new(row.Merchant,row.Gil,LongPlan.Gate.Missing);
             if (data.Vendors)
@@ -11268,7 +13861,7 @@ public sealed class CraftThousand : OmniModuleBase
                 foreach (var sale in group)
                 {
                     uint id=sale.Item.RowId;
-                    if (!source.Offers.ContainsKey(id) || !LongVendors.Listings.TryGetValue(id,out var expected) ||
+                    if (!source.Offers.ContainsKey(id) || !shelf.TryGetValue(id,out var expected) ||
                         sale.RowId!=expected.Merchant.Shop || sale.SubrowId!=expected.Subrow ||
                         !shops.TryGetRow(sale.RowId,out var shop)) continue;
                     long price=items.GetRow(id).PriceMid;
@@ -15811,6 +18404,7 @@ public sealed class CraftThousand : OmniModuleBase
             character=owner;expectedWorld=origin=home;
             Catalog=new();Next=new();Total=new();Progresses.Clear();
             Catalog.Data.Local=home;Catalog.Data.Route=Route.Field;Catalog.Data.Vendors=!ThousandInventory && (ThousandStockOnly || local.Vendors);Catalog.Data.ReadMarks=true;
+            Catalog.Data.CompareShelves=local.Trades!=null;
             Catalog.Targets.Add(target);
             Previewed=false;heldQuote=null;CleanAfter=false;protectedInputs=null;cleanupCatalog=null;
             Bag=initial;batchFloor=local.MinFree(initial.Free);
@@ -15838,7 +18432,7 @@ public sealed class CraftThousand : OmniModuleBase
             try
             {
                 return Gateway.Loaded("GatherBuddyReborn") && lines.All(l=>
-                    !emptyVendorList.Contains(l.Item) && LongVendors.Listings.TryGetValue(l.Item,out var sale) &&
+                    !emptyVendorList.Contains(l.Item) && LongVendors.Shelf(cfg.Trades!=null).TryGetValue(l.Item,out var sale) &&
                     Catalog.Data.LongStudy.Offers.TryGetValue(l.Item,out var live) && live.State==LongPlan.Gate.Open &&
                     live.Vendor==sale.Merchant && live.Price==sale.Gil && l.Amount==sale.Gil*l.Count && GbrShop(l.Item));
             }
@@ -16115,6 +18709,8 @@ public sealed class CraftThousand : OmniModuleBase
                 Bag.Cells.Values.Any(s=>!s.Plain && r.Parts.Any(n=>n.Item==s.Item)) ||
                 !RepeatRules.Fits(order.Goal,r) || LongNative.Level(r.Job)<r.Level ||
                 MissingRepeatGear(r,ActualMode(o)) || !CanPerformRepeat(r,ActualMode(o))) return false;
+            if(cfg.Trades!=null)
+                return TradeApproval(order)!=null && TradeReady(order,o);
             if (ThousandInventory)
                 return ThousandStockOnly && order.Approved!=null && !cfg.Vendors && !cfg.RemoteShop &&
                     cfg.BatchCap==0 && cfg.SessionCap==0 && o.Unit==0 && o.Spend==0 && o.Needs.Length>0 &&
@@ -16292,14 +18888,20 @@ public sealed class CraftThousand : OmniModuleBase
             int ForRecipe(Pattern recipe)=>RepeatFloor(cfg,order.Initial.Free,recipe,
                 stage && order.ReserveInput?.Invoke(recipe)!=true,order.SingleUses);
             uint plannedRecipe=KRecipeFor(order.Goal.Id,order.Seen.Current);
-            var picked=ThousandInventory?
+            var trading=TradeApproval(order);
+            var picked=trading!=null?
+                TradeSelect(order.Goal,order.Seen,Catalog.Data,Catalog,Bag,MinimumFree,cfg.LongLimit,
+                    Math.Min(Allowance,trading.Allowed),trading.Line.Pick!.Recipe.Id,trading.Shop):ThousandInventory?
                 RepeatStock(order.Goal,order.Seen,Catalog.Data,Catalog,Bag,MinimumFree,cfg.LongLimit,ForRecipe,inventory:true):
                 RepeatRules.Choose(order.Goal,order.Seen,Catalog.Data,
                     Catalog.Eligible.Where(p=>plannedRecipe==0 || p.Id==plannedRecipe),Bag,
                 MinimumFree,Allowance,cfg.LongLimit,order.Speed,ForRecipe);
-            if (order.Goal.Kind==GoalKind.Count && order.AllowStock)
+            if (trading==null && order.Goal.Kind==GoalKind.Count && order.AllowStock)
                 picked=LongPlan.WithStock(picked,()=>RepeatStock(order.Goal,order.Seen,Catalog.Data,Catalog,
                     order.Initial,MinimumFree,cfg.LongLimit,ForRecipe,preferred:plannedRecipe));
+            if(trading!=null && (!trading.Valid(order.Goal,order.Seen,GoalSpent) || picked==null ||
+                !trading.Covers(picked) || order.Approved==null || !SameRepeat(order.Approved,picked)))
+                throw new Halt("ResetPlan");
             if (picked==null) throw new Halt("RepeatNoRoute");
             if (ThousandActive && (plannedRecipe==0 || picked.Recipe.Id!=plannedRecipe || !KAffordable(order.Goal,picked)))
                 throw new Halt("ResetPlan");
@@ -18975,13 +21577,24 @@ public sealed class CraftThousand : OmniModuleBase
     internal sealed partial class AccountStore
     {
         private readonly Dictionary<ulong,ThousandCheckpoint> thousandCheckpoints=new();
+        // An earlier receipt can veto a stale quote. It never supplies a current count.
+        private readonly Dictionary<(ulong,uint,uint),ThousandCheckpoint> thousandVerified=new();
+        private static bool VerifiedThousand(ThousandCheckpoint row)=>
+            row.State=="Verified" && row.Batch>0 && row.Attempts>0 && row.Current>0 && row.Target>0;
         private string ThousandCheckpointPath(ulong owner)=>JournalPath(owner)+".thousand.jsonl";
         internal bool SaveThousandCheckpoint(ThousandCheckpoint note)
         {
             if (note.Owner==0 || !note.Valid(note.Owner,note.World) || note.BagDigest is not {Length:64}) return false;
             lock(trailGate)
             {
-                if (folder==null) { thousandCheckpoints[note.Owner]=note; return true; }
+                if (folder==null)
+                {
+                    thousandCheckpoints[note.Owner]=note;
+                    var key=(note.Owner,note.World,note.Goal);
+                    if (VerifiedThousand(note) && (!thousandVerified.TryGetValue(key,out var prior) || note.Current>prior.Current))
+                        thousandVerified[key]=note;
+                    return true;
+                }
                 try
                 {
                     var path=ThousandCheckpointPath(note.Owner);
@@ -19002,28 +21615,44 @@ public sealed class CraftThousand : OmniModuleBase
                 catch (Exception) { return false; }
             }
         }
-        internal ThousandCheckpoint? ReadThousandCheckpoint(ulong owner)
+        internal ThousandCheckpoint? ReadThousandCheckpoint(ulong owner) => FindThousandCheckpoint(owner,0,null);
+        internal ThousandCheckpoint? FindThousandCheckpoint(ulong owner,uint world,Dictionary<uint,Progress>? selected)
         {
             if (owner==0) return null;
+            bool Ahead(ThousandCheckpoint row)=>selected!=null && row.Owner==owner && row.World==world &&
+                VerifiedThousand(row) && selected.TryGetValue(row.Goal,out var count) && count.Id==row.Goal &&
+                count.Max==row.Target && count.Current>=0 && row.Current>count.Current;
             lock(trailGate)
             {
-                if (folder==null) return thousandCheckpoints.GetValueOrDefault(owner);
+                if (folder==null) return selected==null?thousandCheckpoints.GetValueOrDefault(owner):
+                    thousandVerified.Values.FirstOrDefault(Ahead);
                 try
                 {
                     var path=ThousandCheckpointPath(owner);
-                    if (!System.IO.File.Exists(path)) return null;
+                    var file=new System.IO.FileInfo(path);
+                    if (new System.IO.DirectoryInfo(folder).LinkTarget!=null ||
+                        new System.IO.DirectoryInfo(file.DirectoryName!).LinkTarget!=null ||
+                        file.LinkTarget!=null || (file.Exists && file.Length>2*1024*1024))
+                        throw new System.IO.IOException();
+                    if (!file.Exists) return null;
                     var lines=System.IO.File.ReadAllLines(path);
                     for (int i=lines.Length-1;i>=0;i--)
                     {
                         if (lines[i].Length==0) continue;
-                        var env=JsonSerializer.Deserialize<Envelope>(lines[i]);
-                        if (env is not {Version:1,Body:{ }} || env.Digest!=Hash(Encoding.UTF8.GetBytes(env.Body))) continue;
-                        var note=JsonSerializer.Deserialize<ThousandCheckpoint>(env.Body);
-                        if (note is { } row && row.Owner==owner && row.Valid(owner,row.World))
-                        { thousandCheckpoints[owner]=row; return row; }
+                        try
+                        {
+                            var env=JsonSerializer.Deserialize<Envelope>(lines[i]);
+                            if (env is not {Version:1,Body:{ }} || env.Digest!=Hash(Encoding.UTF8.GetBytes(env.Body))) continue;
+                            var row=JsonSerializer.Deserialize<ThousandCheckpoint>(env.Body);
+                            if (row==null || row.Owner!=owner || !row.Valid(owner,row.World)) continue;
+                            if (selected!=null) { if (Ahead(row)) return row; continue; }
+                            thousandCheckpoints[owner]=row;
+                            return row;
+                        }
+                        catch (JsonException) { } // A torn tail cannot erase earlier verified receipts.
                     }
                 }
-                catch (Exception) { }
+                catch (Exception) when (selected==null) { }
                 return null;
             }
         }
@@ -19040,7 +21669,8 @@ public sealed class CraftThousand : OmniModuleBase
         {
             try
             {
-                if (prior.Open is not {Source:"Remote" or "Vendor"} order || next.Open!=null ||
+                if (prior.Open is not { } order || next.Open!=null ||
+                    order.Source is not ("Remote" or "Vendor") && !RepeatRules.SupplyOrder(order) ||
                     actual==null || !RepeatRules.Held(order) || next.Sequence!=prior.Sequence+1) return;
                 long debit=next.Total(order.Goal)-prior.Total(order.Goal);
                 if (debit<=0 || debit>order.Amount) return;
@@ -21723,6 +24353,7 @@ public sealed class CraftThousand : OmniModuleBase
         public int Gear { get; set; } = 1;
         public bool Cross { get; set; }
         public Route Route { get; set; } = Route.Field;
+        internal Runner.TradeTicket? Trades;
         public Settings Copy() => (Settings)MemberwiseClone();
         internal bool NotebookSelected => Job is >=8 and <=15 && Goal==2166+Job-8;
         internal Target? CountTarget => NotebookSelected ? null : GoalBands.ForJob(Job).FirstOrDefault(t=>t.Id==Goal);
@@ -21948,6 +24579,7 @@ public sealed class CraftThousand : OmniModuleBase
     {
         internal readonly FeatureLifetime Life;
         private readonly TaskHelper queue;
+        internal string TradeSkipReason {get;private set;}="";
         private readonly Hunter hunter;
         private CancellationTokenSource? cts;
         private CancellationToken Token => cts!.Token;
@@ -23356,7 +25988,7 @@ public sealed class CraftThousand : OmniModuleBase
                 QueueLog("pending",reason,job);
             }
         }
-        internal const string BuildTag = "1.0.0-k9";
+        internal const string BuildTag = "1.0.0-k10";
         // One read-only task shares the native request slot and cooldown with
         // Inspect, but never touches the preview, queue, account or cleanup state.
         private sealed class NotebookScan(ulong owner,uint world)
@@ -23551,6 +26183,7 @@ public sealed class CraftThousand : OmniModuleBase
         }
         private void Finish(string message, bool normal = false)
         {
+            if (KReceiptActive) { EndKReceipt(message); return; }
             if (message=="InnLeft" && UsesCraftSite && expert==null) message="SiteLeft";
             try { FinishCore(message,normal); }
             finally
@@ -23665,8 +26298,18 @@ public sealed class CraftThousand : OmniModuleBase
                 // batch can reach here with an order. Do not count it as complete.
                 if (ThousandActive)
                 {
+                    bool credited=false;
+                    try
+                    {
+                        credited=cfg.Trades!=null?TradePartial(repeat):
+                            Spent==0 || (Spent>0 && Paid==Spent && Outstanding==null && saving==null &&
+                            account is {Open:null} ledgerPage && ledgerPage.Owner==repeat.Owner &&
+                            ledgerPage.Total(repeat.Goal.Id)==checked(repeat.StartCost+Spent));
+                    }
+                    catch(Exception){credited=false;}
+                    if(!credited)Message="Recheck";
                     ThousandAttempts=checked(ThousandAttempts+repeat.VerifiedAttempts);
-                    ThousandPaid=checked(ThousandPaid+Spent);
+                    if(credited)ThousandPaid=checked(ThousandPaid+Spent);
                 }
                 FinishRepeat(repeat);
             }
@@ -24317,7 +26960,7 @@ public sealed class CraftThousand : OmniModuleBase
         {
             RequireSession();
             VerifyPrevious();
-            if ((expert!=null || restoreBuy!=null || repeat!=null || saleRecovering || crystalOrder!=null || readingCrystals ||
+            if ((expert!=null || restoreBuy!=null || repeat!=null || saleRecovering || supplyOrder!=null || crystalOrder!=null || readingCrystals ||
                 KTripRecovery && cfg.Route==Route.Market && cfg.Cross &&
                     (executionCrystalCross || account?.HasCrystalTrip==true)) && !Gateway.Loaded("GatherBuddyReborn"))
             {
@@ -26929,6 +29572,10 @@ public sealed class CraftThousand : OmniModuleBase
         internal int KUnrouted {get;private set;}
         private string KDoneStatus=>KUnrouted==0?"ThousandDone":"ThousandPartial";
         internal long ThousandPaid;
+        internal long ThousandDisplayPaid=>ThousandPaid+(
+            repeat is { } order && billedGoal==0 && Paid>0 && account is { } page &&
+            page.Owner==order.Owner && page.Owner==character && order.StartCost>=0 ?
+            Math.Min(Paid,Math.Max(0L,page.Total(order.Goal.Id)-order.StartCost)):0);
         internal bool ThousandActive,ThousandClean,ThousandStockOnly,ThousandInventory;
         internal uint ThousandGoal;
         internal string ThousandResumeNotice {get;private set;}="";
@@ -27005,7 +29652,7 @@ public sealed class CraftThousand : OmniModuleBase
                 if (prior is { } saved && saved.Valid(owner,home) &&
                     saved.State is not ("Complete" or "Stopped"))
                 {
-                    ThousandResumeNotice="发现上次中断记录，本次会重新核对成就、背包和账本，不会重复下单。";
+                    ThousandResumeNotice="发现上次中断记录，将重新核对成就、背包和账本。未结订单需先核对。";
                     DalamudServices.PluginLog.Information($"[CraftThousand.Thousand] resume candidate run={saved.Run} state={saved.State} batch={saved.Batch} attempts={saved.Attempts} paid={saved.Paid}; recheck required");
                 }
             }
@@ -27174,10 +29821,28 @@ public sealed class CraftThousand : OmniModuleBase
             publish(r=>!uses.KnownOutput(r) || uses.Gate(r.Output) || keep.Contains(r.Output) ||
                 future.TryGetValue(r.Output,out var goals) && goals.Any(Pending));
         }
+        private IEnumerable<int> CheckThousandHistory(ulong owner,uint home,Target[] targets,
+            Dictionary<uint,Progress> seen,Action guard)
+        {
+            var selected=targets.ToDictionary(t=>t.Id,t=>seen[t.Id]);
+            var scan=Task.Run(()=>accounts.FindThousandCheckpoint(owner,home,selected));
+            Track(scan);
+            long until=After(15);
+            while (!scan.IsCompleted) { Deadline(until);yield return 25;guard(); }
+            guard();
+            if (!scan.IsCompletedSuccessfully) throw new Halt("JournalError");
+            if (scan.Result is { } prior)
+            {
+                var target=targets.First(t=>t.Id==prior.Goal);
+                ThousandResumeNotice=$"{CostJob(target.Job)} {target.LevelMin}–{target.LevelMax} 级当前 {selected[prior.Goal].Current} 次，低于此前核实的 {prior.Current} 次。本次未下单，请等待成就同步后重新试算。";
+                throw new Halt("RouteStale");
+            }
+        }
         private IEnumerable<int> ThousandLoop(Settings caps,Settings live,uint job,bool quick,ulong owner,uint home,
             Dictionary<uint,Progress> seen,bool full,bool stockOnly,
             uint onlyGoal=0,int threshold=0,bool reviewedClean=false)
         {
+            TradeSkipReason="";
             void Guard()
             {
                 RequireSession();
@@ -27225,6 +29890,7 @@ public sealed class CraftThousand : OmniModuleBase
                 targets=targets.Where(t=>t.Kind==GoalKind.Count && account.Total(t.Id)>0).ToArray();
                 if (targets.Length==0) { Message="ThousandStockEmpty";yield break; }
             }
+            foreach (int ms in CheckThousandHistory(owner,home,targets,seen,Guard)) yield return ms;
             StageCount=targets.Length;
             var eligible=new List<Target>();
             foreach (var target in targets)
@@ -27258,7 +29924,8 @@ public sealed class CraftThousand : OmniModuleBase
             Message="ThousandPlanning";
             // Stock mode still checks the registered gil listings and unlocks.
             // Only the catalogue can see them. Purchase permissions stay disabled.
-            var data=new Inputs{Route=Route.Field,Local=home,Vendors=!inventory && (stockOnly || caps.Vendors),ReadMarks=true};
+            var data=new Inputs{Route=Route.Field,Local=home,Vendors=!inventory && (stockOnly || caps.Vendors),ReadMarks=true,
+                CompareShelves=caps.Trades!=null};
             var books=jobs.ToDictionary(j=>j,j=>new Catalogue());
             int chunk=0;
             var slice=System.Diagnostics.Stopwatch.StartNew();
@@ -27314,6 +29981,48 @@ public sealed class CraftThousand : OmniModuleBase
                 // family at the reserve does not prove that even one craft lacks space.
                 bool spaceBlocked=false;
                 Action? probeSpace=(onlyGoal!=0 || inventory) && bag.Free==floor?()=>spaceBlocked=true:null;
+                if(caps.Trades is { } basket)
+                {
+                    if(!basket.For(owner,home) || stockOnly || inventory || account==null)throw new Halt("Changed");
+                    var task=basket.Orders.Values.FirstOrDefault(g=>(onlyGoal==0 || onlyGoal==g.Line.Goal.Id) &&
+                        g.Next<g.Until && !blocked.Contains(g.Line.Goal.Id));
+                    if(task!=null)
+                    {
+                        var t=task.Line.Goal;
+                        if(!eligible.Contains(t) || !seen.TryGetValue(t.Id,out var progress) || progress.Current!=task.Next ||
+                            !task.Valid(t,progress,account.Total(t.Id)))throw new Halt("CountMismatch");
+                        ThousandGoal=t.Id;
+                        var turn=new TradeStage();
+                        long previous=ThousandPaid;
+                        foreach(int ms in TradeNext(caps,task,progress,data,books[t.Job],owner,home,bag,Guard,turn))
+                            yield return ms;
+                        Guard();
+                        if(turn.Rescan){yield return 0;continue;}
+                        if(turn.Bought)
+                        {
+                            if(ThousandPaid<=previous)throw new Halt("Recheck");
+                            long debit=ThousandPaid-previous;
+                            if(debit>acceptedCosts[t.Id])throw new Halt("Recheck");
+                            acceptedCosts[t.Id]-=debit;
+                            Message="ThousandPlanning";
+                            yield return 0;
+                            continue;
+                        }
+                        if(turn.Skipped.Length>0)
+                        {
+                            if(!TradeClear(task,owner,home))throw new Halt("Recheck");
+                            blocked.Add(t.Id);
+                            TradeSkipReason=turn.Skipped;
+                            DalamudServices.PluginLog.Information($"[CraftThousand.Compare] goal={t.Id} recipe={task.Line.Pick!.Recipe.Id} reason={turn.Skipped} paid={task.Used}");
+                            yield return 0;
+                            continue;
+                        }
+                        if(turn.Option is not {Count:>0} selected || !task.Covers(selected))
+                            throw new Halt("ResetPlan");
+                        candidates.Add(new(t,t.Total-progress.Current,selected,null,""));
+                    }
+                }
+                else
                 foreach (var t in eligible)
                 {
                     var progress=seen[t.Id];
@@ -27372,6 +30081,8 @@ public sealed class CraftThousand : OmniModuleBase
                 }
                 if (next?.Pick==null)
                 {
+                    if(caps.Trades!=null && TradeSkipReason.Length!=0)
+                    {Message=TradeSkipReason;yield break;}
                     if(crystalStatus is "CrystalPrice" or "CrystalUnavailable" or "CrystalStack" or "CrystalChanged" &&
                         crystalMisses.Count>0 && KCrystalPaid<KCrystalLimit && capacity>0 && crystalWaits<3)
                     {
@@ -27426,6 +30137,13 @@ public sealed class CraftThousand : OmniModuleBase
                     ThousandClean=reviewedClean && SingleOutputSafe(next.Pick,cleanUses);
                 }
                 if (inventory) ThousandClean=cleanInventory && SingleOutputSafe(next.Pick,cleanUses);
+                if(caps.Trades is { } booked)
+                {
+                    if(!booked.Orders.TryGetValue(target.Id,out var verified) || !verified.Covers(next.Pick))
+                        throw new Halt("ResetPlan");
+                    local.LongLimit=next.Pick.Count;
+                    local.BatchCap=checked((int)Math.Min(local.BatchCap,verified.Allowed));
+                }
                 var order=new RepeatOrder(cfg,target,owner,home,bag,quick,seen[target.Id],next.Pick)
                     {AllowStock=allowStock,ReserveInput=reserveInput,ShareNeeds=share,
                         OtherRepeatNeeds=item=>LaterRepeatUnits(item,target.Id,caps.LongLimit,candidates),
@@ -27476,6 +30194,7 @@ public sealed class CraftThousand : OmniModuleBase
                     if (Spent<0 || Spent>acceptedCosts[target.Id]) throw new Halt("Recheck");
                     acceptedCosts[target.Id]-=Spent;
                     billedGoal=target.Id;
+                    TradeComplete(caps,order,Spent);
                     ThousandAttempts+=order.Attempts;ThousandPaid+=Spent;ThousandBatches++;
                     firstLimits.Remove(target.Id);
                     KRecordUse(order);SaveTiming(order);
@@ -29763,6 +32482,8 @@ public sealed class CraftThousand : OmniModuleBase
         // inventory snapshot per scan; no persisted quantities are replayed.
         internal sealed class LongPage(bool rebuild,bool all,bool speed)
         {
+            internal bool UseTrade;
+            internal TradeBill? Trade;
             internal readonly bool Rebuild=rebuild,All=all,Speed=speed;
             internal readonly Dictionary<uint,int> Levels=new();
             internal bool Related,QuickAvailable;
@@ -29798,6 +32519,7 @@ public sealed class CraftThousand : OmniModuleBase
             {
                 Dirty=true;
                 selected=Result=null;
+                Trade=null;
                 Snapshot=null;QuotedCaps=null;Refills=[];Forecast=[];Estimates=[];Standalone=[];PlannedTotal=null;MissingCrystals="";
                 SingleUses=null;
                 RepeatHint="";
@@ -29925,13 +32647,13 @@ public sealed class CraftThousand : OmniModuleBase
                 }
                 if (history.Open!=null || history.ReturnWorld!=0)
                     page.RepeatHint=reserved>0
-                        ?$"旧单预留 {reserved:N0} 金币，已从单项额度中扣除。开工前会核对回执，未确认时不会重买。"
-                        :"还有待核对的订单或返程。开工前会核对回执，未确认时不会重买。";
+                        ?$"旧单预留 {reserved:N0} 金币，已从单项额度中扣除。请点「核对上次订单」，未确认时不会重买。"
+                        :"还有待核对的订单或返程。请点「核对上次订单」，未确认时不会重买。";
                 else if (billed>0)
                     page.RepeatHint=$"本页成就累计已花 {billed:N0} 金币。每项按剩余预算试算，优先用库存。";
             }
             else page.RepeatHint="暂时无法读取本角色的账单。本次不批准新采购，请重新试算。";
-            var data=new Inputs{Route=Route.Field,Local=view.World,Vendors=options.Vendors,ReadMarks=true};
+            var data=new Inputs{Route=Route.Field,Local=view.World,Vendors=options.Vendors,ReadMarks=true,CompareShelves=page.UseTrade};
             var books=jobs.ToDictionary(j=>j,j=>new Catalogue());
             int chunk=0;
             var slice=System.Diagnostics.Stopwatch.StartNew();
@@ -29979,6 +32701,8 @@ public sealed class CraftThousand : OmniModuleBase
             page.MissingCrystals=string.Join("　",page.Forecast.SelectMany(x=>x.Lines)
                 .Where(x=>x.Item is >=2 and <=19 && x.Missing>0)
                 .GroupBy(x=>x.Item).OrderBy(x=>x.Key).Select(g=>$"{g.First().Name} ×{g.Sum(x=>x.Missing):N0}"));
+            foreach(int ms in TradePreview(view,page,options,report,page.Estimates,page.Forecast,bag,data,books,
+                reading.IsCompletedSuccessfully?reading.Result:null))yield return ms;
             page.Result=report;
             foreach(var q in page.Estimates)
                 DalamudServices.PluginLog.Information($"[CraftThousand.Estimate] goal={q.Goal} remaining={q.Left} stock={q.Covered} gil={q.Gil} seconds={q.Seconds} batch={q.BatchCount} batchGil={q.BatchGil}");
@@ -31068,12 +33792,13 @@ public sealed class CraftThousand : OmniModuleBase
             if (!saleRecovering && (Executing || QueueActive || AchievementsActive || ThousandActive || repeat!=null))
                 foreach (int delay in VerifyCloseBeforeBuying(owner)) yield return delay;
             while (saving is {IsCompleted:false}) yield return 0;
-            saving=null;
+            if (!KReceiptActive) saving=null;
             var reading=Task.Run(()=>accounts.Read(owner));
             Track(reading);
             while (!reading.IsCompleted) yield return 0;
             RequireSession(false);
             var current=Completed(reading);
+            if (KReceiptActive) { VerifyKReceipt(current); saving=null; }
             if (achievements is { } scope)
             {
                 var priorAccount=scope.Opening??account;
@@ -31098,7 +33823,7 @@ public sealed class CraftThousand : OmniModuleBase
             // A repeat request can settle its own older receipt, never a notebook,
             // restoration or cross-world transaction belonging to a different task.
             if (repeatOnly && (current.Owner!=owner ||
-                current.ReturnWorld!=0 && !(KTripRecovery && current.HasCrystalTrip &&
+                current.ReturnWorld!=0 && !((KTripRecovery || KReceiptActive) && current.HasCrystalTrip &&
                     (Gateway.World==current.CrystalWorld || Gateway.World==current.ReturnWorld && current.Open==null ||
                     current.Open is { } travel && RepeatRules.CrystalTravel(travel) && Gateway.World==travel.Destination)) ||
                 ThousandInventory && current.Open!=null && !SiteArrival(current,true) ||
@@ -31254,6 +33979,28 @@ public sealed class CraftThousand : OmniModuleBase
                 preparing=Guid.NewGuid().ToString("N");
                 var entry=new Charge(preparing,source,cfg.Goal,Batches+1,origin,Gateway.World,
                     before.Gil,amount,lines,Destination:destination,Split:RestoreSplit(restoreBuy,source),MarketLots:lots);
+                if(SupplyRecipeId!=0 && source=="Market")
+                {
+                    if(!ThousandActive || !Executing || !RepeatRules.Goal(cfg.Goal) || cfg.Cross ||
+                        repeat!=null || restoreBuy!=null || expert!=null || ReturnWorld!=0 ||
+                        Gateway.World!=origin || Batches!=0 || lines.Length!=1 ||
+                        RepeatRules.For(cfg.Job,cfg.Goal)==null || crystalOrder!=null)throw new Halt("ResetPlan");
+                    entry=entry with {SupplyRecipe=SupplyRecipeId,SupplyUnit=SupplyUnitPrice,
+                        SupplyStamp=RepeatRules.SupplyInventory(before,lines[0].Item)};
+                    if(!RepeatRules.SupplyStock(entry,before,false))throw new Halt("Recheck");
+                }
+                if(source is ("Remote" or "Vendor") && repeat is {Buying:true,Choice:{ } pick} issuing &&
+                    !LongVendors.Registry.ContainsKey(pick.Recipe.Id))
+                {
+                    if(!ThousandActive || !Executing || cfg.Trades==null || TradeApproval(issuing)==null || issuing.Approved==null ||
+                        !SameRepeat(issuing.Approved,pick) || issuing.Goal.Id!=entry.Goal ||
+                        !TradeCandidates.Rows.TryGetValue(pick.Recipe.Id,out var formula) ||
+                        !CountMix.Same(formula,pick.Recipe) || !TradeReady(issuing,pick) ||
+                        lines.Any(line=>!pick.Needs.Any(n=>n.Item==line.Item && n.Buy>=line.Count &&
+                            n.Unit>0 && line.Ceiling==n.Unit*line.Count)))throw new Halt("ResetPlan");
+                    entry=entry with {TradeVendorRecipe=pick.Recipe.Id};
+                    if(!RepeatRules.Held(entry))throw new Halt("ResetPlan");
+                }
                 var next=account.Advance(cfg.Goal,0,entry);
                 foreach (var ms in SaveAccount(next)) yield return ms;
                 do
@@ -31267,6 +34014,8 @@ public sealed class CraftThousand : OmniModuleBase
                     foreach (var ms in CheckRepeatReservation(repeat,entry,before)) yield return ms;
                 if (crystalOrder is { } crystal)
                     foreach (int ms in VerifyCrystalReservation(crystal,entry,before)) yield return ms;
+                if(source=="Market" && supplyOrder is { } localLot)
+                    foreach(int ms in ValidateSupplyReservation(localLot,entry,before))yield return ms;
                 IdleCheck();
                 CheckSpend();
                 if (entry.World!=Gateway.World || !entry.SameBag(Bag) || !RestoreContents(before,Bag))
@@ -31288,7 +34037,7 @@ public sealed class CraftThousand : OmniModuleBase
                     // A crystal quote was bound to the discarded request. A fresh
                     // lookup must own the replacement reservation.
                     if(displaced)throw new Halt("Busy");
-                    if(occupied && source=="Market" && crystalOrder!=null)throw new Halt("CartRefresh");
+                    if(occupied && source=="Market" && (crystalOrder!=null || supplyOrder!=null))throw new Halt("CartRefresh");
                     if (occupied && returningHome || (park || occupied) && !ExitWhenSettled) continue;
                     foreach (int ms in StopAtSupplyBoundary()) yield return ms;
                     throw new Halt("Cancelled");
@@ -31384,6 +34133,13 @@ public sealed class CraftThousand : OmniModuleBase
             if (Outstanding is { } linked) Cargo.LinkPurchase(linked);
             purchaseStart=null;
         }
+        // An operation ID binds an accepted order. A failed state while the
+        // provider still reports work cannot revoke it or authorize a retry.
+        private static bool SupplyReplyBusy(JsonElement reply,JsonElement op)=>
+            Field(reply,"busy").ValueKind is not (JsonValueKind.False or JsonValueKind.Undefined) ||
+            Field(reply,"isBusy").ValueKind is not (JsonValueKind.False or JsonValueKind.Undefined) ||
+            Field(op,"busy").ValueKind is not (JsonValueKind.False or JsonValueKind.Undefined) ||
+            Field(op,"isBusy").ValueKind is not (JsonValueKind.False or JsonValueKind.Undefined);
         private IEnumerable<int> RejectPurchase(Bag? reviewed=null)
         {
             if (inventoryHold!=null) throw new Halt("Recheck");
@@ -31392,6 +34148,16 @@ public sealed class CraftThousand : OmniModuleBase
             RequireSession(false);
             var now=Gateway.Inventory();
             bool purchase=saved.Source is "Market" or "Remote" or "Vendor";
+            if(KReceiptActive && purchase && now.Gil!=saved.Balance)throw new Halt("Recheck");
+            if(RepeatRules.SupplyMarked(saved) && !RepeatRules.SupplyStock(saved,now,false))
+                throw new Halt("Recheck");
+            if(RepeatRules.SupplyMarked(saved) && saved.Operation.Length!=0)
+            {
+                var status=Field(reply,"operation");
+                if(!MarketOrderMatches(saved,reply,status) || SupplyReplyBusy(reply,status) ||
+                    !Yes(status,"resultKnown") || Str(status,"state") is not ("Failed" or "Rejected" or "Cancelled"))
+                    throw new Halt("Recheck");
+            }
             if (!saved.SameBag(now) || purchase && (Gateway.World!=saved.World || Gateway.InTransit ||
                 Gateway.Traveling() || saved.UnattributedChange))
             {
@@ -31408,6 +34174,7 @@ public sealed class CraftThousand : OmniModuleBase
             // by an automatic purchase from a second source.
             var settled=Gateway.Inventory();
             if (Gateway.InTransit || Gateway.Traveling() || !saved.SameBag(settled) || Gateway.World!=saved.World ||
+                RepeatRules.SupplyMarked(saved) && !RepeatRules.SupplyStock(saved,settled,false) ||
                 reviewed!=null && (Gateway.Character!=account!.Owner || !SameCraftStock(reviewed,settled,true)))
             {
                 foreach (var ms in SaveAccount(account!.Advance(saved.Goal,0,saved))) yield return ms;
@@ -31990,7 +34757,7 @@ public sealed class CraftThousand : OmniModuleBase
         // per-stack prices and the matching wallet debit. Never infer a price
         // from the wallet or use this branch to settle a partial order.
         private bool ExhaustedOrder(Charge saved,JsonElement op) =>
-            (saved.Goal is >=2166 and <=2173 || Account.RestorePrice(saved) || RepeatRules.CrystalOrder(saved)) &&
+            (saved.Goal is >=2166 and <=2173 || Account.RestorePrice(saved) || RepeatRules.SupplyOrder(saved) || RepeatRules.CrystalOrder(saved)) &&
             saved.Source=="Market" && !saved.UnattributedChange &&
             saved.Split=="" && saved.Destination==0 && saved.MarketLots is {Length:>1} &&
             SpentListings.ValidRecord(saved) && Gateway.Character==character && !Gateway.InTransit &&
@@ -32005,6 +34772,7 @@ public sealed class CraftThousand : OmniModuleBase
         private bool ShortMarket(Charge saved,Bag now,out int units)
         {
             units=0;
+            if (RepeatRules.SupplyMarked(saved))return false;
             if (saved.Goal is not (>=2166 and <=2173) &&
                     !(Account.RestorePrice(saved) && SpentListings.ValidRecord(saved)) && !RepeatRules.CrystalOrder(saved) ||
                 saved.Source!="Market" || saved.UnattributedChange ||
@@ -32066,12 +34834,15 @@ public sealed class CraftThousand : OmniModuleBase
                 case "Market":
                 case "Remote":
                     var op=Field(reply,"operation");
+                    if (KReceiptActive && saved.Source=="Market" && now.Gil!=saved.Balance-saved.Amount)return false;
                     if (saved.World!=Gateway.World || !saved.Received(now) ||
                         !(Policy.Operation(op,saved.Operation,character) && Str(op,"error").Length==0 ||
                             saved.Source=="Market" && ExhaustedDelivery(saved,op,now))) return false;
                     if (saved.Source=="Market")
                     {
                         if (!MarketOrderMatches(saved,reply,op)) return false;
+                        if (RepeatRules.SupplyMarked(saved) &&
+                            (SupplyReplyBusy(reply,op) || !RepeatRules.SupplyStock(saved,now,true))) return false;
                     }
                     else if (!OrderDetails(saved,reply,op) || saved.Lines[0].High || saved.Amount%saved.Lines[0].Count!=0 ||
                         RemoteResult(reply,saved.Operation,character)!="Succeeded") return false;
@@ -32122,7 +34893,8 @@ public sealed class CraftThousand : OmniModuleBase
                 yield return 250;
             }
             // A debit without matching items is not a verified refusal either.
-            if (exact>0 || (Account.RestorePrice(saved) || RepeatRules.CrystalOrder(saved)) && Gateway.Inventory().Gil!=saved.Balance)
+            if (exact>0 || RepeatRules.SupplyMarked(saved) && !RepeatRules.SupplyStock(saved,Gateway.Inventory(),false) ||
+                (Account.RestorePrice(saved) || RepeatRules.CrystalOrder(saved)) && Gateway.Inventory().Gil!=saved.Balance)
                 throw new Halt("Recheck");
         }
         private IEnumerable<int> RecoverCharge(Charge saved,bool reviewedPartial=false)
@@ -32158,6 +34930,7 @@ public sealed class CraftThousand : OmniModuleBase
                     foreach (var ms in AwaitMarket(Gateway.Market("GetOperation",id))) yield return ms;
                     var op=Field(reply,"operation");
                     RequireSession(false);
+                    if(KReceiptActive && SupplyReplyBusy(reply,op))throw new Halt("Recheck");
                     bool matches=MarketOrderMatches(saved,reply,op);
                     if (!matches || !Yes(op,"resultKnown"))
                     {
@@ -36171,7 +38944,7 @@ public sealed class CraftThousand : OmniModuleBase
                         if (vendor==0 && repeat is {Buying:false,Choice:not null} batch &&
                             !afterFailure && Outstanding==null && preparing.Length==0 && purchaseStart==null &&
                             batch.Attempts==0 && Paid==0 && Gateway.Loaded("GatherBuddyReborn") &&
-                            LongVendors.Listings.TryGetValue(line.Item,out var listing) && listing.Gil==unit &&
+                            LongVendors.Shelf(cfg.Trades!=null).TryGetValue(line.Item,out var listing) && listing.Gil==unit &&
                             Catalog.Data.LongStudy.Offers.TryGetValue(line.Item,out var live) &&
                             live.State==LongPlan.Gate.Open && live.Vendor==listing.Merchant &&
                             batch.Choice.Needs.Any(n=>n.Item==line.Item && n.Buy==line.Count && n.Unit==unit))
@@ -36995,6 +39768,444 @@ public sealed class CraftThousand : OmniModuleBase
             }
         }
         private bool seenPurchaseFields;
+        // A quoted count is an upper bound, never a command to buy missing units.
+        // Keep this one recipe / one listing capability local to one runner attempt.
+        private sealed record SupplyRequest(ulong Owner,uint World,Target Goal,Progress Seen,Pattern Recipe,
+            Product Product,Bag Stock,Offer Lot,long Quoted,int Maximum,long Expires,long Sequence,
+            long Billed,long Opening)
+        {
+            internal string Search="",Linked="";
+            internal long Gross;
+            internal readonly SupplyBoard Board=new(Lot);
+            internal SupplySeller[] Sellers=[];
+        }
+        private SupplyRequest? supplyOrder;
+        private uint SupplyRecipeId=>supplyOrder?.Recipe.Id??0;
+        private long SupplyUnitPrice=>supplyOrder?.Lot.Unit??0;
+        private static bool SupplyLot(Offer lot,long quote,int maxUnits,Product product,Bag stock,Pattern recipe,
+            Target goal,Progress seen,uint world)
+        {
+            if(!Quotes.Valid(lot) || lot.Hq || lot.World!=world || lot.TakenCount!=lot.Count ||
+                lot.Item<=1 || lot.Item!=product.Id || !product.Trade || product.Stack is <1 or >9999 ||
+                product.Crystal!=(lot.Item is >=2 and <=19) || lot.Count>product.Stack ||
+                maxUnits<lot.Count || quote is <=0 or >999999999 || quote<lot.Unit*lot.Count ||
+                !RepeatRules.Complete(stock) || stock.Gil<quote || !seen.Valid(goal) || seen.Current>=seen.Max ||
+                goal.Kind!=GoalKind.Count || !RepeatRules.Fits(goal,recipe) || recipe.Id==0 ||
+                RepeatRules.For(goal.Job,goal.Id) is not { } official || !GoalBands.Matches(official,goal))return false;
+            long rate=0;
+            foreach(var ingredient in recipe.Parts)
+            {
+                if(ingredient.Count<=0 || ingredient.Item<=1)return false;
+                if(ingredient.Item==lot.Item)rate+=ingredient.Count;
+            }
+            if(rate is <=0 or >9999 || lot.Count>rate*(seen.Max-seen.Current)-stock.Have(lot.Item))return false;
+            if(product.Crystal && (stock.Hq.GetValueOrDefault(lot.Item)!=0 || stock.Have(lot.Item)>9999-lot.Count))return false;
+            return true;
+        }
+        // The provider accepts an item, grade, quantity and unit ceiling, not a listing id.
+        // Every selectable row must be the same whole stack with the same tax.
+        private static bool ExactSupply(JsonElement packet,string id,ulong owner,Offer lot,long ceiling,out long gross)
+        {
+            gross=0;
+            if(string.IsNullOrWhiteSpace(id) || !Quotes.Valid(lot) || lot.Hq || lot.TakenCount!=lot.Count ||
+                foreign(packet) || foreign(Field(packet,"operation","lastOperation","latestOperation")) ||
+                !Policy.LiveCart(packet,lot,id,owner,lot.World,ceiling,out var live) ||
+                live<lot.Unit*lot.Count || live>ceiling || live>999999999)return false;
+            bool foreign(JsonElement row)=>ForeignSearch(row,owner,lot.World,lot.Item,id);
+            var rows=Field(packet,"listings");
+            if(rows.ValueKind!=JsonValueKind.Array || rows.GetArrayLength() is <1 or >500)return false;
+            foreach(var row in rows.EnumerateArray())
+            {
+                if(!ReceiptObject(row))return false;
+                if(Yes(row,"isHQ","hq") || Yes(row,"onMannequin"))continue;
+                long unit=Num(row,"unitPrice","pricePerUnit");
+                if(unit>lot.Unit)continue;
+                if(unit!=lot.Unit || Num(row,"quantity","itemQuantity")!=lot.Count ||
+                    Field(row,"totalTax","tax").ValueKind is not (JsonValueKind.Number or JsonValueKind.String) ||
+                    Num(row,"totalTax","tax")!=live-lot.Unit*lot.Count)return false;
+                foreach(var field in row.EnumerateObject())
+                {
+                    long? needed=field.Name.ToLowerInvariant() switch
+                    {
+                        "itemid"=>lot.Item,"worldid"=>lot.World,"unitprice" or "priceperunit"=>lot.Unit,
+                        "quantity" or "itemquantity"=>lot.Count,"totaltax" or "tax"=>live-lot.Unit*lot.Count,
+                        _=>null
+                    };
+                    if(needed is long value && (field.Value.ValueKind is not (JsonValueKind.Number or JsonValueKind.String) ||
+                        field.Value.ToString()!=value.ToString(System.Globalization.CultureInfo.InvariantCulture)))return false;
+                    if(field.Name.ToLowerInvariant() is "hq" or "ishq" && field.Value.ValueKind!=JsonValueKind.False)return false;
+                }
+            }
+            if(SpentListings.Capture(packet,lot,live).PriceRecord()!=FormattableString.Invariant($"{lot.Count}:{live}"))return false;
+            gross=live;
+            return true;
+        }
+        private static bool SupplySame(Bag before,Bag actual)=>
+            before.Gil==actual.Gil && RepeatRules.Complete(actual) && RestoreContents(before,actual);
+        private bool SupplyWaiting=>actionPauseRequested || batchPauseRequested || ExitWhenSettled || KFinishOne;
+        private void SupplyScope(SupplyRequest order,Charge? held=null)
+        {
+            RequireSession();
+            if(!ReferenceEquals(order,supplyOrder) || order.Owner==0 || character!=order.Owner || Gateway.Character!=order.Owner ||
+                Gateway.InTransit || Gateway.Traveling() || order.World==0 || order.World!=origin ||
+                Gateway.World!=order.World || !Executing || !ThousandActive || ThousandInventory || ThousandStockOnly ||
+                repeat!=null || expert!=null || restoreBuy!=null || inventoryHold!=null || saleRecovering ||
+                ToWorld!=0 || Trace!=null || run.Length!=0 || lane.Length!=0 || CleanupUnconfirmed || Cleaning ||
+                operation.Length!=0 || inMarket || pending!=null || purchaseStart!=null || saving!=null ||
+                account is not {ReturnWorld:0} journal || journal.Owner!=order.Owner || journal.Open!=held ||
+                journal.Total(order.Goal.Id)!=order.Billed || journal.Sequence!=order.Sequence+(held==null?0:1) ||
+                preparing!=(held==null || order.Linked!=""?"":held.Request) || ThousandPaid!=order.Opening || Paid!=0 || Spent!=0 ||
+                cfg.Goal!=order.Goal.Id || cfg.Job!=order.Goal.Job || cfg.Cross || ThousandGoal!=order.Goal.Id || crystalOrder!=null || readingCrystals || journal.HasCrystalTrip)
+                throw new Halt("Recheck");
+            if(!SupplySame(order.Stock,SurveyBag()))throw new Halt("ResetPlan");
+            if(LongNative.Level(order.Goal.Job)<order.Recipe.Level)throw new Halt("Level");
+            long stamp=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if(Environment.TickCount64>=order.Expires || SupplyWaiting || order.Lot.Uploaded<=0 ||
+                order.Lot.Uploaded>stamp || stamp-order.Lot.Uploaded>3600000)throw new Halt("CartRefresh");
+            if(Gateway.PlayerConflict() is {Length:>0} issue)throw new Halt(issue);
+            if(!Gateway.HasOmniMarketApi() || !Gateway.MarketPanelFree())throw new Halt("MarketBusy");
+            if(Gateway.HasService("Vulcan") && !LaneIdle("Vulcan"))throw new Halt("Busy");
+            IdleCheck();
+        }
+        private IEnumerable<int> ReachSupplyBoard(SupplyRequest order)
+        {
+            SupplyScope(order);
+            foreach(int ms in VerifyCloseBeforeBuying(order.Owner))yield return ms;
+            SupplyScope(order);
+            if(Gateway.Room!=0)
+            {
+                foreach(int ms in ExitInn(order.World,()=>SupplyScope(order)))yield return ms;
+                // The door callback precedes the actual zone transition.
+                long arrive=After(90);
+                do
+                {
+                    yield return 250;
+                    if(stop || Life.IsStopping)throw new Halt("Cancelled");
+                    if(Environment.TickCount64>=arrive)throw new Halt("InnExit");
+                    if(Gateway.Character!=0 && Gateway.Character!=order.Owner ||
+                        Gateway.World!=0 && Gateway.World!=order.World)throw new Halt("Changed");
+                }while(Gateway.InTransit || Gateway.Traveling() || Gateway.Room!=0 ||
+                    Gateway.Footing() is not {Zone:>0,Unsafe:false});
+                craftRoom=0;
+                SupplyScope(order);
+            }
+            var status=Gateway.MarketStatus();
+            Track(status);
+            long until=After(8);
+            while(!status.IsCompleted){Deadline(until);yield return 125;}
+            SupplyScope(order);
+            if(!status.IsCompletedSuccessfully || Environment.TickCount64>=until)throw new Halt("MarketBusy");
+            var area=ReadJson(status.GetAwaiter().GetResult());
+            if(!ReceiptObject(area) || !Yes(area,"available") || !No(area,"busy","isBusy") ||
+                Yes(area,"busy") || Yes(area,"isBusy") || No(area,"ok") ||
+                Field(area,"operation").ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))throw new Halt("MarketBusy");
+            if(!Policy.MarketOpen(area))
+            {
+                if(!No(area,"canPurchaseInCurrentArea","canPurchase","canBuyHere"))throw new Halt("MarketBusy");
+                var trip=new PotkinTravel();
+                try
+                {
+                    foreach(int ms in trip.LeaveForCrystalMarket(order.Owner,order.World,Token,Track,false))yield return ms;
+                }
+                finally {trip.Cancel();}
+                // A local teleport may have its own fare. A wallet delta can
+                // never satisfy this order. Reprice from a new snapshot first.
+                RequireSession();
+                var arrived=SurveyBag();
+                if(Gateway.Character==order.Owner && Gateway.World==order.World && !Gateway.Traveling() &&
+                    !Gateway.InTransit && account is {Open:null,ReturnWorld:0} clean &&
+                    clean.Owner==order.Owner && clean.Sequence==order.Sequence && purchaseStart==null &&
+                    preparing=="" && RestoreContents(order.Stock,arrived) && arrived.Gil!=order.Stock.Gil)
+                    throw new Halt("CartRefresh");
+                SupplyScope(order);
+            }
+            Progress? now=null;
+            foreach(int ms in ReadProgress(order.Goal.Id,p=>now=p))yield return ms;
+            SupplyScope(order);
+            if(now!=order.Seen)throw new Halt("CountMismatch");
+            CheckSpend();
+            if(Allowance<order.Quoted)throw new Halt("Budget");
+        }
+        // A sale is selectable by item, grade, total count and unit ceiling.
+        // Never remove one's own or an unidentifiable row and try a dearer one.
+        private sealed record SupplySeller(ulong Listing,ulong Retainer,string Name);
+        private sealed record SupplyRoster(HashSet<ulong> Ids,HashSet<string> Names);
+        private static unsafe SupplyRoster? SupplyRetainers(ulong owner,uint world)
+        {
+            if(!DalamudServices.Framework.IsInFrameworkUpdateThread || Gateway.Character!=owner ||
+                Gateway.World!=world || Gateway.InTransit || Gateway.Traveling())return null;
+            var manager=ClientGame.RetainerManager.Instance();
+            if(manager==null || !manager->IsReady || manager->GetRetainerCount()>10)return null;
+            var ids=new HashSet<ulong>();
+            var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int count=manager->GetRetainerCount();
+            for(int i=0;i<count;i++)
+            {
+                var r=manager->GetRetainerBySortedIndex((uint)i);
+                if(r==null || r->RetainerId==0 || !ids.Add(r->RetainerId) ||
+                    string.IsNullOrWhiteSpace(r->NameString) || !names.Add(r->NameString))return null;
+            }
+            foreach(var r in manager->Retainers)
+                if(r.RetainerId!=0 && !ids.Contains(r.RetainerId))return null;
+            return new(ids,names);
+        }
+        // Some provider versions omit the retainer on the JSON row. Capture
+        // only the public market event belonging to this one search window.
+        private sealed class SupplyBoard(Offer lot)
+        {
+            private readonly object gate=new();
+            private readonly Dictionary<ulong,(SupplySeller Seller,long Tax)> sellers=new();
+            private bool bad,closed;
+            private int? ticket;
+            internal void Receive(Dalamud.Game.Network.Structures.IMarketBoardCurrentOfferings result)
+            {
+                lock(gate)
+                {
+                    if(closed || bad)return;
+                    try
+                    {
+                        foreach(var row in result.ItemListings)
+                        {
+                            if(row.ItemId==0)continue;
+                            if(row.ItemId!=lot.Item || ticket!=null && ticket!=result.RequestId)
+                            {bad=true;return;}
+                            ticket=result.RequestId;
+                            if(row.IsHq || row.PricePerUnit>lot.Unit)continue;
+                            if(row.OnMannequin || row.PricePerUnit!=lot.Unit || row.ItemQuantity!=lot.Count ||
+                                row.ListingId==0 || row.RetainerId==0 || string.IsNullOrWhiteSpace(row.RetainerName) ||
+                                !sellers.TryAdd(row.ListingId,(new(row.ListingId,row.RetainerId,row.RetainerName),row.TotalTax)))
+                            {bad=true;return;}
+                        }
+                    }
+                    catch(Exception){bad=true;}
+                }
+            }
+            internal void Seal(){lock(gate)closed=true;}
+            internal bool Confirm(JsonElement packet,ulong owner,SupplyRoster? roster,long gross,
+                out SupplySeller[] verified)
+            {
+                verified=[];
+                if(!closed || bad || roster==null || Field(packet,"listings") is not {ValueKind:JsonValueKind.Array} rows)
+                    return false;
+                var chosen=new Dictionary<ulong,SupplySeller>();
+                static bool Id(JsonElement x,out ulong value)
+                {
+                    value=0;
+                    return x.ValueKind is (JsonValueKind.String or JsonValueKind.Number) &&
+                        ulong.TryParse(x.ToString(),System.Globalization.NumberStyles.None,
+                            System.Globalization.CultureInfo.InvariantCulture,out value) && value!=0;
+                }
+                long tax=gross-lot.Unit*lot.Count;
+                foreach(var row in rows.EnumerateArray())
+                {
+                    if(Yes(row,"isHQ","hq") || Num(row,"unitPrice","pricePerUnit")>lot.Unit)continue;
+                    if(!ReceiptObject(row) || Num(row,"quantity","itemQuantity")!=lot.Count ||
+                        Num(row,"unitPrice","pricePerUnit")!=lot.Unit || Num(row,"totalTax","tax")!=tax ||
+                        !No(row,"isHQ","hq") || Yes(row,"onMannequin") || Yes(row,"isMannequin"))return false;
+                    var key=Field(row,"listingID");
+                    var who=Field(row,"retainerID");
+                    var text=Field(row,"retainerName");
+                    ulong listing=0,retainer=0;
+                    string name=text.ToString();
+                    if(key.ValueKind!=JsonValueKind.Undefined && !Id(key,out listing) ||
+                        who.ValueKind!=JsonValueKind.Undefined && !Id(who,out retainer) ||
+                        text.ValueKind!=JsonValueKind.Undefined && (text.ValueKind!=JsonValueKind.String ||
+                            string.IsNullOrWhiteSpace(name) || name!=name.Trim() || name.Any(char.IsControl)))return false;
+                    if(sellers.Count>0)
+                    {
+                        // When an ID was omitted, require an unambiguous one-to-one
+                        // match. No positional inference from a public event.
+                        var matching=sellers.Values.Where(x=>x.Tax==tax &&
+                            (listing==0 || x.Seller.Listing==listing) && (retainer==0 || x.Seller.Retainer==retainer) &&
+                            (name=="" || x.Seller.Name==name)).Take(2).ToArray();
+                        if(matching.Length!=1)return false;
+                        var evidence=matching[0].Seller;
+                        (listing,retainer,name)=(evidence.Listing,evidence.Retainer,evidence.Name);
+                    }
+                    if(listing==0 || retainer==0 || string.IsNullOrWhiteSpace(name) ||
+                        roster.Ids.Contains(retainer) || roster.Names.Contains(name) ||
+                        !chosen.TryAdd(listing,new(listing,retainer,name)))return false;
+                    foreach(var field in row.EnumerateObject())
+                    {
+                        string keyName=field.Name.ToLowerInvariant();
+                        if(keyName is "ismine" or "isown" or "isself" or "isownretainer" or "isplayerretainer" or "ismannequin" or "onmannequin")
+                        {if(field.Value.ValueKind!=JsonValueKind.False)return false;}
+                        if(keyName is "ownerid" or "retainerownerid" or "ownercontentid" or "sellerid" or "sellercontentid" or "charactercontentid")
+                        {if(!Id(field.Value,out var id) || id==owner || roster.Ids.Contains(id))return false;}
+                    }
+                }
+                if(chosen.Count==0 || sellers.Count>0 && chosen.Count!=sellers.Count)return false;
+                verified=chosen.Values.OrderBy(x=>x.Listing).ToArray();
+                return true;
+            }
+        }
+        private IEnumerable<int> SupplySearch(SupplyRequest order)
+        {
+            var board=order.Board;
+            DalamudServices.MarketBoard.OfferingsReceived+=board.Receive;
+            try
+            {
+                SupplyScope(order);
+                foreach(int ms in ResolveMarket(Gateway.Search(order.Lot.Item),order.World,searchItem:order.Lot.Item))yield return ms;
+                foreach(int ms in ReadSearchResults(order.Lot.Item,order.World))yield return ms;
+            }
+            finally
+            {
+                board.Seal();
+                DalamudServices.MarketBoard.OfferingsReceived-=board.Receive;
+            }
+        }
+        // Saving the request and checking the counter can span frames. Read back
+        // both the journal and the same completed search before the single buy.
+        private IEnumerable<int> CheckSupplyReservation(SupplyRequest order,Charge held,Bag before)
+        {
+            SupplyScope(order,held);
+            if(held.Operation!="" || order.Search.Length==0 || order.Linked!="" || held.Goal!=order.Goal.Id ||
+                held.SupplyRecipe!=order.Recipe.Id || held.SupplyUnit!=order.Lot.Unit || held.Amount!=order.Gross ||
+                held.Lines is not [var line] || line.Item!=order.Lot.Item || line.Count!=order.Lot.Count ||
+                !RepeatRules.SupplyStock(held,before,false) || !SupplySame(order.Stock,before))throw new Halt("Recheck");
+            Progress? now=null;
+            foreach(int ms in ReadProgress(order.Goal.Id,p=>now=p))yield return ms;
+            SupplyScope(order,held);
+            if(now!=order.Seen)throw new Halt("CountMismatch");
+            var verify=Task.Run(()=>accounts.Read(order.Owner));
+            Track(verify);
+            long until=After(30);
+            while(!verify.IsCompleted){ Deadline(until);yield return 0; }
+            SupplyScope(order,held);
+            var disk=Completed(verify);
+            if(disk.Owner!=order.Owner || disk.Sequence!=account!.Sequence || disk.ReturnWorld!=0 ||
+                disk.Open is not { } saved || !held.Lines.SequenceEqual(saved.Lines) ||
+                (saved with {Lines=held.Lines})!=held || disk.Costs.Count!=account.Costs.Count ||
+                account.Costs.Any(x=>disk.Total(x.Key)!=x.Value) || disk.HasCrystalTrip || disk.CrystalWorld!=0 || disk.CrystalTripGoal!=0)throw new Halt("AccountChanged");
+            bool ready=false;
+            foreach(int ms in InspectMarket(held.World,value=>ready=value))yield return ms;
+            SupplyScope(order,held);
+            if(!ready)throw new Halt("MarketBusy");
+            foreach(int ms in AwaitMarket(Gateway.Market("GetResult",order.Search)))yield return ms;
+            SupplyScope(order,held);
+            if(!ExactSupply(reply,order.Search,order.Owner,order.Lot,held.Amount,out long gross) ||
+                gross!=held.Amount || !RepeatRules.SupplyStock(held,SurveyBag(),false))
+                throw new Halt("CartRefresh");
+            if(!order.Board.Confirm(reply,order.Owner,SupplyRetainers(order.Owner,order.World),gross,out var sellers) ||
+                !order.Sellers.SequenceEqual(sellers))throw new Halt("SupplySeller");
+            order.Linked=held.Request;
+        }
+        private IEnumerable<int> ValidateSupplyReservation(SupplyRequest order,Charge held,Bag before)
+        {
+            Halt? denied=null;
+            using(var verify=CheckSupplyReservation(order,held,before).GetEnumerator())
+            {
+                for(;;)
+                {
+                    bool more;
+                    try {more=verify.MoveNext();}
+                    catch(Halt e) when(e.Message is "CartRefresh" or "SupplySeller" or "MarketBusy" or "CountMismatch" or "Busy" or
+                        "PlayerBusy" or "PlayerDialog" or "PlayerInventory" or "PlayerCrafting" or "PlayerMoving" or "PlayerGathering")
+                    {denied=e;break;}
+                    if(!more)yield break;
+                    yield return verify.Current;
+                }
+            }
+            // Never infer rejection from an absent or late receipt. Only this
+            // exact, unlinked and still undispatched reservation may be released.
+            if(denied==null || !ReferenceEquals(order,supplyOrder) || order.Linked!="" ||
+                account?.Open!=held || preparing!=held.Request || held.Operation!="" || purchaseStart!=null ||
+                held.UnattributedChange || Gateway.Character!=order.Owner || Gateway.World!=order.World ||
+                Gateway.InTransit || Gateway.Traveling() || !SupplySame(before,SurveyBag()) ||
+                !RepeatRules.SupplyStock(held,before,false))throw new Halt("Recheck");
+            foreach(int ms in RejectPurchase())yield return ms;
+            preparing="";
+            throw denied;
+        }
+        private void SupplyDispatch(SupplyRequest order,Charge held,Offer lot,long gross)
+        {
+            // Called immediately before Gateway.Buy, with no intervening yield.
+            SupplyScope(order,held);
+            if(order.Linked!=held.Request || held.Operation!="" || held.Amount!=gross || order.Lot!=lot ||
+                order.Gross!=gross || gross<=0 || gross>Allowance ||
+                !RepeatRules.SupplyStock(held,SurveyBag(),false))throw new Halt("Recheck");
+        }
+        private IEnumerable<int> BuySupply(Settings caps,Target goal,Progress seen,Inputs data,ulong owner,
+            uint world,Bag expected,Pattern recipe,Offer lot,long quoted,int maxUnits,long expires,Action<int,long> settled)
+        {
+            RequireSession();
+            var formula=TradeCandidates.Rows.GetValueOrDefault(recipe.Id) ?? LongVendors.Registry.GetValueOrDefault(recipe.Id)?.Recipe;
+            if(supplyOrder!=null || settled==null || data.Local!=world || cfg==null || origin!=world || owner==0 ||
+                formula==null || (formula with {Parts=recipe.Parts})!=recipe || !formula.Parts.SequenceEqual(recipe.Parts) ||
+                !data.Items.TryGetValue(lot.Item,out var product) ||
+                !SupplyLot(lot,quoted,maxUnits,product,expected,recipe,goal,seen,world) ||
+                account is not {Open:null,ReturnWorld:0} journal || journal.Owner!=owner ||
+                Paid!=0 || Spent!=0 || previousJobs!=0 || preparing!="" || saving!=null || purchaseStart!=null)
+                throw new Halt("ResetPlan");
+            var opening=ThousandPaid;
+            long priorAmount=journal.Total(goal.Id);
+            if(opening<0 || quoted>caps.BatchCap || quoted>caps.SessionCap-opening ||
+                quoted>GoalBands.SpendingRoom(goal,caps.GoalCap,priorAmount))throw new Halt("Budget");
+            if(expected.Free-expected.Slots(product,lot.Count,false)<caps.MinFree(expected.Free))
+                throw new Halt("Space");
+            var order=new SupplyRequest(owner,world,goal,seen,recipe,product,expected,lot,quoted,maxUnits,
+                expires,journal.Sequence,priorAmount,opening);
+            var prior=cfg;var book=Catalog;var priorItem=Item;var floor=batchFloor;
+            var batches=Batches;var priorGoal=ThousandGoal;
+            supplyOrder=order;
+            try
+            {
+                cfg=caps.Copy();cfg.Job=goal.Job;cfg.Goal=goal.Id;
+                cfg.Route=Route.Market;cfg.Cross=cfg.Hunt=cfg.Entire=false;
+                cfg.BatchCap=checked((int)quoted);
+                cfg.SessionCap=checked((int)(caps.SessionCap-opening));
+                Batches=0;ThousandGoal=goal.Id;Item=lot.Item;
+                Catalog=new(){Region=world.ToString(System.Globalization.CultureInfo.InvariantCulture)};
+                Catalog.Data.Items[lot.Item]=product;Catalog.Data.Local=world;
+                Catalog.Data.Route=Route.Market;Catalog.Data.Offers[lot.Item]=[lot];
+                batchFloor=cfg.MinFree(expected.Free);
+                Bag=SurveyBag();StartLedger(Bag.Gil);
+                CheckSpend();
+                Message="Repricing";
+                foreach(int ms in ReachSupplyBoard(order))yield return ms;
+                SupplyScope(order);
+                using(var purchase=BuyLot(lot,quoted,allowRefresh:true).GetEnumerator())
+                {
+                    for(;;)
+                    {
+                        bool more;
+                        try {more=purchase.MoveNext();}
+                        catch(Halt h) when((h.Message is "CartRefused" or "CartChanged" or "CartRefresh" ||
+                            h.Message=="Refused" && order.Linked!="") && Outstanding==null && preparing=="" &&
+                            !inMarket && operation=="" && purchaseStart==null && saving==null && Paid==0 && Spent==0 &&
+                            account?.Total(goal.Id)==priorAmount && Gateway.World==world && Gateway.Character==owner &&
+                            SupplySame(expected,Gateway.Inventory())) {throw new Halt("CartRefresh");}
+                        if(!more)break;
+                        yield return purchase.Current;
+                    }
+                }
+                var after=SurveyBag();
+                if(!ReferenceEquals(order,supplyOrder) || order.Linked=="" || !Executing || !ThousandActive ||
+                    owner!=character || Gateway.Character!=owner || Gateway.World!=world || Gateway.InTransit ||
+                    account is not {Open:null,ReturnWorld:0} closed || closed.Owner!=owner ||
+                    closed.Total(goal.Id)!=priorAmount+Paid || ThousandPaid!=opening ||
+                    Paid!=Spent || Paid!=order.Gross || Paid<=0 || Paid>quoted || after.Gil!=expected.Gil-Paid ||
+                    !RepeatRules.Complete(after) || !OnlyRestoreReceipt(expected,after,lot) ||
+                    after.Free<batchFloor || product.Crystal && after.Free!=expected.Free ||
+                    inMarket || operation!="" || preparing!="" || saving!=null || purchaseStart!=null)
+                    throw new Halt("Recheck");
+                Bag=after;
+                ThousandPaid=checked(opening+Paid);
+                settled(lot.Count,Paid);
+                DalamudServices.PluginLog.Information($"[CraftThousand.Supply] goal={goal.Id} recipe={recipe.Id} item={lot.Item} world={world} quantity={lot.Count} price={lot.Unit} paid={Paid} total={ThousandPaid}");
+            }
+            finally
+            {
+                // A cancellation after a sealed debit must still count in the
+                // session. Never convert a wallet observation into a payment.
+                if(account is {Open:null,ReturnWorld:0} done && done.Owner==owner &&
+                    done.Total(goal.Id)-priorAmount is >0 and var debit && debit==Spent && debit==order.Gross &&
+                    debit<=quoted)ThousandPaid=checked(opening+debit);
+                supplyOrder=null;cfg=prior;Catalog=book;Item=priorItem;batchFloor=floor;
+                Batches=batches;ThousandGoal=priorGoal;Paid=0;StartLedger(0);
+            }
+        }
         private IEnumerable<int> BuyLot(Offer lot,long quoted,bool allowRefresh=false,bool replanPartial=false,bool refreshSearch=false)
         {
             int requested=lot.TakenCount;
@@ -37013,8 +40224,15 @@ public sealed class CraftThousand : OmniModuleBase
             IdleCheck();
             Message = "Repricing";
             foreach (int ms in InspectMarket(lot.World)) yield return ms;
+            if(supplyOrder is { } lookup)
+            {
+                foreach(int ms in SupplySearch(lookup))yield return ms;
+            }
+            else
+            {
             foreach (int delay in ResolveMarket(Gateway.Search(lot.Item),lot.World,searchItem:lot.Item)) yield return delay;
             foreach (int delay in ReadSearchResults(lot.Item,lot.World)) yield return delay;
+            }
             IdleCheck();
             CheckSpend();
             // The market search and world transfer can outlive the deficit.
@@ -37025,8 +40243,17 @@ public sealed class CraftThousand : OmniModuleBase
             // tightening or receipt delay. An unknown upload remains unknown.
             long lookupMs=Environment.TickCount64-lookupStart,quotedUnit=lot.Unit;
             long age=lot.Uploaded>0 ? Math.Max(0,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()-lot.Uploaded)/1000 : -1;
+            if(supplyOrder is { } supply)
+            {
+                if(lot!=supply.Lot || !ExactSupply(reply,operation,supply.Owner,lot,cap,out long due))
+                {operation="";throw new Halt("CartRefresh");}
+                if(!supply.Board.Confirm(reply,supply.Owner,SupplyRetainers(supply.Owner,supply.World),due,out supply.Sellers))
+                {operation="";throw new Halt("SupplySeller");}
+                supply.Search=operation;supply.Gross=due;
+            }
             if (!Policy.LiveCart(reply,lot,operation,character,Gateway.World,cap,out var total))
             {
+                if(supplyOrder!=null){operation="";throw new Halt("CartRefresh");}
                 var rows=Field(reply,"listings");
                 bool tightened=false;
                 if (rows.ValueKind==JsonValueKind.Array)
@@ -37101,17 +40328,23 @@ public sealed class CraftThousand : OmniModuleBase
             }
             var receiptBook=SpentListings.Capture(reply,lot,total);
             operation = "";
+            if(supplyOrder is { } source)
+            {
+                SupplyScope(source);
+                if(lot!=source.Lot || total!=source.Gross || total>quoted ||
+                    !SupplySame(source.Stock,Bag))throw new Halt("ResetPlan");
+            }
             var it = Catalog.Data.Items[lot.Item];
             var before = Bag;
             // The purchase IPC may refresh the book. Reserve room even for its last whole stack.
-            long worstCount = (long)requested - 1 + Math.Max(1,it.Stack);
+            long worstCount = supplyOrder!=null ? requested : (long)requested - 1 + Math.Max(1,it.Stack);
             if (worstCount > int.MaxValue || Bag.Free - Bag.Slots(it,(int)worstCount,lot.Hq) < MinimumFree)
                 throw new Halt("Space");
             int fundsCount=cfg.NotebookSelected && restoreBuy==null && expert==null
                 ? checked(requested-1+Catalog.Data.FinalMarketLot(it,Field(reply,"listings"))) : (int)worstCount;
             // A crystal lot consumes no main-bag cells. Its independent
             // capacity and the certified whole-listing total were checked above.
-            long reservedCost=refill?total:Inputs.WithTax(lot.Unit,fundsCount);
+            long reservedCost=refill || supplyOrder!=null?total:Inputs.WithTax(lot.Unit,fundsCount);
             if (reservedCost > Allowance)
             {
                 DalamudServices.PluginLog.Warning($"[CraftThousand.Market] RiskCap item={lot.Item} need={requested} unit={lot.Unit} stack={it.Stack} riskUnits={fundsCount} worstCost={reservedCost} allow={Allowance}");
@@ -37120,8 +40353,10 @@ public sealed class CraftThousand : OmniModuleBase
             itinerary.Estimate.Reprice(quoted,total);
             Message = "Buying";
             bool carry=restoreBuy is {ReusesLots:true};
-            string lots=cfg.Goal is >=2166 and <=2173 || carry || refill?receiptBook.PriceRecord():"";
+            string lots=cfg.Goal is >=2166 and <=2173 || SupplyRecipeId!=0 || carry || refill?receiptBook.PriceRecord():"";
             if ((carry || refill) && lots.Length<=1) throw new Halt("CartChanged");
+            if(SupplyRecipeId!=0 && (lot.Hq || lot.Unit!=SupplyUnitPrice ||
+                lots!=FormattableString.Invariant($"{requested}:{total}")))throw new Halt("CartChanged");
             if (refill && (KPauseNow || KFinishOne))
             {
                 foreach(int ms in KTravelPoint())yield return ms;
@@ -37132,7 +40367,12 @@ public sealed class CraftThousand : OmniModuleBase
             // Once dispatched this depth can be consumed even after a timeout.
             // Never merge it back into a later quote or recovery.
             restoreBoards.Remove((lot.Item,lot.World));
-            if (!refill) StartPurchaseWitness("Market",before);
+            if(supplyOrder is { } finalOrder)
+            {
+                if(Outstanding is not { } pendingLot)throw new Halt("Recheck");
+                SupplyDispatch(finalOrder,pendingLot,lot,total);
+            }
+            else if (!refill) StartPurchaseWitness("Market",before);
             else if (Outstanding is not { } crystalPending || !RepeatRules.CrystalOrder(crystalPending) ||
                 crystalPending.Operation!="" || crystalOrder!.Linked!=crystalPending.Request ||
                 crystalPending.World!=Gateway.World || crystalPending.Amount!=total ||
@@ -37188,6 +40428,9 @@ public sealed class CraftThousand : OmniModuleBase
                 yield return 250;
             }
             if (!shortFill && refill && !KCrystalDelta(before,Bag,lot,requested)) throw new Halt("Recheck");
+            if(supplyOrder is { } delivered && (shortFill || order.Request!=delivered.Linked ||
+                !RepeatRules.SupplyStock(order,Bag,true) || !OnlyRestoreReceipt(before,Bag,lot) ||
+                delivered.Product.Crystal && Bag.Free!=before.Free))throw new Halt("Recheck");
             if (!shortFill && carry && !OnlyRestoreReceipt(before,Bag,lot)) throw new Halt("Recheck");
             if (!shortFill)
                 foreach (int ms in SettlePurchase()) yield return ms;
@@ -39622,11 +42865,12 @@ public sealed class CraftThousand : OmniModuleBase
         internal int KBatchDone=>Math.Max(repeat?.Attempts??0,displayed);
         internal int KTargetTotal=>repeat?.Goal.Total??(KDisplayGoals.TryGetValue(ThousandGoal,out var goal)?goal.Total:0);
         internal int KConfirmed=>Math.Clamp(repeat?.Seen?.Current??(int)initialK,0,KTargetTotal);
-        internal long KSpent=>ThousandPaid+(repeat==null || billedGoal!=0?0:Math.Max(0,Spent));
+        internal long KSpent=>ThousandDisplayPaid;
         internal bool KReport=>receiptOwner!=0 && receiptOwner==Gateway.Character;
         private bool KPreviewCore(Settings options,uint job,int crystalUnit,bool crossCrystal)
         {
             if (job!=0 && job is <8 or >15 || !KCanInspect || crystalUnit!=0 || crossCrystal)return false;
+            kReceiptText="";
             quotedCrystalUnit=crystalUnit;quotedCrystalCross=crossCrystal;
             var local=options.Copy();
             local.Job=job==0?8u:job;
@@ -39679,6 +42923,7 @@ public sealed class CraftThousand : OmniModuleBase
                 {page.Expire();ProviderIssue="RouteStale";return false;}
             }
             catch(Halt) {page.Expire();ProviderIssue="RouteStale";return false;}
+            if(page.UseTrade)return TradeKStart(options,Counts!,job,requested,clean,oneBatch,whole);
             bool inventoryOnly=options.SessionCap==0 || options.BatchCap==0 || options.GoalCap==0;
             var costs=new Dictionary<uint,long>();
             var ends=new Dictionary<uint,int>();
@@ -39832,11 +43077,12 @@ public sealed class CraftThousand : OmniModuleBase
             saving is Task<bool> saved && !saved.Result ||
             saving is Task<Account> posted && (posted.Result is not { Open:null,ReturnWorld:0 } current ||
                 current.Owner!=Gateway.Character || account!=null && current.Sequence<account.Sequence);
-        private bool KWorkPending=>pending!=null || run.Length!=0 || operation.Length!=0 || ToWorld!=0 ||
-            inMarket || kAbort is {IsCompleted:false} || KWritePending ||
+        private bool KReceiptBusy=>pending!=null || run.Length!=0 || operation.Length!=0 || ToWorld!=0 ||
+            inMarket || kAbort is {IsCompleted:false} ||
             Trace!=null || requested!=null || Cleaning || CleanupUnconfirmed || unresolved.Count!=0 || WatchingRepeat ||
             repeat!=null || customerEnding!=null || DrBellPending || Gateway.InTransit ||
             fareWrite!=null || fareWindow!=null || Gateway.Traveling() || !Gateway.ArtisanNativeIdle();
+        private bool KWorkPending=>KReceiptBusy || KWritePending;
         private bool KAdmit(bool execution,Func<bool> begin)
         {
             ProviderIssue="";
@@ -39901,6 +43147,137 @@ public sealed class CraftThousand : OmniModuleBase
         {
             if (kActor==0 || Active || Executing || Environment.TickCount64<kPollAfter) return;
             kPollAfter=Environment.TickCount64+750;
+            CheckKFinish();
+        }
+        // A completed background write is evidence to match, not permission to buy.
+        internal bool KReceiptActive {get;private set;}
+        private string kReceiptText="";
+        private ulong kReceiptOwner;
+        private long kReceiptEpoch;
+        private Account? kReceiptPosted;
+        private uint kReceiptWorld,kReceiptPriorWorld;
+        internal string KReceiptNote=>kReceiptOwner==Gateway.Character && kReceiptEpoch==kEpoch?kReceiptText:"";
+        internal bool KRecheck()
+        {
+            kReceiptText="";
+            try {return KAdmit(false,BeginKReceipt);}
+            catch(Exception){ProviderIssue="KSettling";return false;}
+        }
+        private bool BeginKReceipt()
+        {
+            if (!kAdmitting || !KCurrent || !KCanInspect || KReceiptBusy ||
+                QueueActive || AchievementsActive || ThousandInventory || inventoryHold!=null ||
+                restoreBuy!=null || returning!=null || Roadmap!=null || notebookScan!=null ||
+                bridge!=null || workId.Length!=0 || resuming || batchTicket!=Guid.Empty ||
+                RestoreSelectionBusy || !CanReadRepeatAccount() || hunter.RestoreNeeded ||
+                Gateway.PlayerConflict().Length!=0 || saving is {IsCompletedSuccessfully:false} ||
+                saving is Task<bool> ok && !ok.Result)
+            {ProviderIssue="KSettling";return false;}
+            var posted=(saving as Task<Account>)?.Result;
+            if (character!=0 && character!=kActor || account!=null && account.Owner!=kActor ||
+                saving is Task<Account> && (posted==null || !posted.Valid(kActor) ||
+                account!=null && posted.Sequence<account.Sequence))
+            {ProviderIssue="KActor";return false;}
+            ForgetCounts();
+            if (Counts!=null || !KCurrent || !KCanInspect) return false;
+            kReceiptOwner=kActor; kReceiptEpoch=kEpoch; kReceiptWorld=Gateway.World;
+            kReceiptPosted=posted;
+            Previewed=false;surveyNeedsPreview=true;
+            stop=false;wake=0;Detail="";
+            cts=CancellationTokenSource.CreateLinkedTokenSource(Life.CancellationToken);
+            kReceiptPriorWorld=expectedWorld; expectedWorld=kReceiptWorld;
+            KReceiptActive=true;
+            try
+            {
+                work=LoadAccount(repeatOnly:true).GetEnumerator();
+                queue.Enqueue((Func<bool>)TickKReceipt,nameof(CraftThousand),int.MaxValue,
+                    timeoutAction:()=>EndKReceipt("Timeout"));
+                return true;
+            }
+            catch {EndKReceipt("Fault");return false;}
+        }
+        private void RequireKReceiptActor()
+        {
+            if (!KCurrent || Gateway.Character!=kReceiptOwner || Gateway.World!=kReceiptWorld ||
+                Gateway.InTransit || Gateway.Traveling() || kReceiptEpoch!=kEpoch)throw new Halt("Changed");
+            if (stop || Life.IsStopping || Gateway.Restricted || KReceiptBusy ||
+                Gateway.PlayerConflict().Length!=0)throw new Halt("KSettling");
+        }
+        private static bool SameKReceipt(Account a,Account b)
+        {
+            if (a.Owner!=b.Owner || a.ReturnWorld!=b.ReturnWorld || a.CrystalWorld!=b.CrystalWorld ||
+                a.CrystalTripGoal!=b.CrystalTripGoal || a.Costs.Count!=b.Costs.Count ||
+                a.Costs.Any(p=>b.Total(p.Key)!=p.Value))return false;
+            if(a.Open is not { } old)return a.Sequence==b.Sequence && b.Open==null;
+            // KeepLatePurchaseId may have attached just the provider ID after Stop.
+            return b.Open is { } found && old.Lines.SequenceEqual(found.Lines) &&
+                (found with {Lines=old.Lines,Operation=old.Operation})==old &&
+                (a.Sequence==b.Sequence && old.Operation==found.Operation ||
+                 a.Sequence+1==b.Sequence && old.Operation=="" && found.Operation!="");
+        }
+        private void VerifyKReceipt(Account current)
+        {
+            RequireKReceiptActor();
+            if(!current.Valid(kReceiptOwner) ||
+                kReceiptPosted is { } posted && !SameKReceipt(posted,current) ||
+                kReceiptPosted==null && account is {Open:not null} old && !SameKReceipt(old,current) ||
+                purchaseStart is { } start && !SameKReceipt(start.Basis,current) ||
+                preparing.Length!=0 && current.Open?.Request!=preparing)
+                throw new Halt("AccountChanged");
+            bool visit=current.Open is { } travel && RepeatRules.CrystalTravel(travel) &&
+                kReceiptWorld==travel.Destination && travel.From==(current.ReturnWorld==0?travel.World:current.ReturnWorld);
+            if(current.ReturnWorld!=0 && (!current.HasCrystalTrip ||
+                !visit && (current.Open!=null?kReceiptWorld!=current.CrystalWorld:kReceiptWorld!=current.ReturnWorld)))
+                throw new Halt("ReturnPending");
+            if (current.Open is not { } held)return;
+            if (!RepeatRules.Held(held) || held.UnattributedChange)throw new Halt("Recheck");
+            // A movement hold has no purchase ID. Only acknowledge positive arrival.
+            if(visit || held.Source=="SiteWorld" && Account.SiteMove(held) && kReceiptWorld==held.Destination ||
+               held.Source=="Inn" && held.World==kReceiptWorld && Gateway.Room!=0)return;
+            if (held.World!=kReceiptWorld)throw new Halt("ReceiptWorld");
+            if (held.Source is not ("Market" or "Vendor" or "Remote"))throw new Halt("Recheck");
+            if (held.Operation.Length==0 && preparing!=held.Request && purchaseStart==null)
+                throw new Halt("ReceiptMissing");
+        }
+        private bool TickKReceipt()
+        {
+            if(!KReceiptActive)return true;
+            try
+            {
+                RequireKReceiptActor();
+                if(Environment.TickCount64<wake)return false;
+                if(work!.MoveNext())
+                {
+                    wake=Environment.TickCount64+work.Current;
+                    return false;
+                }
+                EndKReceipt(ReturnWorld!=0?"ReturnPending":"Complete");
+            }
+            catch(Halt h){EndKReceipt(h.Message);}
+            catch(Exception){EndKReceipt("Fault");}
+            return true;
+        }
+        private void EndKReceipt(string result)
+        {
+            if(!KReceiptActive)return;
+            KReceiptActive=false;
+            var checking=work;work=null;
+            checking?.Dispose();
+            cts?.Dispose();cts=null;
+            kReceiptPosted=null;
+            expectedWorld=kReceiptPriorWorld;
+            wake=0;
+            Message=result=="Complete"?"Ready":"Recheck";
+            kReceiptText=result switch
+            {
+                "Complete"=>"账本中已没有待核对订单。请重新试算，核对不会自动开工。",
+                "ReceiptWorld"=>"订单还在原交易服。请回到下单所在服，再点「核对上次订单」。",
+                "ReturnPending"=>"跨服记录仍在。请在交易服核对旧单，返回原服后再点「核对上次订单」。",
+                "ReceiptMissing"=>"未找到可核验的订单编号。旧单已保留，请核查交易记录，勿重复购买。",
+                "AccountChanged" or "AccountError"=>"原凭证和账本不一致，请先核查账本和交易记录，勿重复购买。",
+                "Recheck"=>"回执或库存尚未核实，旧单已保留。请等交易结束后再点「核对上次订单」。",
+                _=>"核对中断。请确认角色、所在服和交易状态，再点「核对上次订单」。"
+            };
             CheckKFinish();
         }
         internal bool KPreview(Settings options,uint job,int crystalUnit=0,bool crossCrystal=false)=>
@@ -40265,7 +43642,7 @@ public sealed class CraftThousand : OmniModuleBase
             {
                 if(line.Buy==0)continue;
                 if(line.Item<=19 || line.Buy<0 || line.Buy>limits.GetValueOrDefault(line.Item) ||
-                    !LongVendors.Listings.TryGetValue(line.Item,out var sale) || line.Unit!=sale.Gil || line.Unit<=0)
+                    !LongVendors.Shelf(TradeCandidates.Rows.ContainsKey(option.Recipe.Id)).TryGetValue(line.Item,out var sale) || line.Unit!=sale.Gil || line.Unit<=0)
                     return false;
                 sum=checked(sum+line.Buy*line.Unit);
             }
@@ -41338,7 +44715,7 @@ public sealed class CraftThousand : OmniModuleBase
             ["RemoteUnavailable"]="商店采购暂不可用，请检查 Omni 商店和 GatherBuddyReborn。",
             ["AccountError"]="无法核对本地账本，已暂停开工。请检查账本文件和存储空间后重新试算。",
             ["AccountChanged"]="本地账本已更新。请重新试算，核对最新支出。",
-            ["ReturnPending"]="上次跨服尚未结束，请核对订单后重新试算。",
+            ["ReturnPending"]="上次跨服尚未结束。请在交易所在服核对旧单，返回原服后再点「核对上次订单」。",
             ["ReturnVerified"]="已返回出发服，未启动制作或采购。请重新试算。",
             ["JournalError"]="任务日志不能完整读写。账本独立保留，未按旧记录自动恢复。",
             ["CleanupUnconfirmed"]="上次清理结果未核实，原请求不会重发。请核对游戏背包和确认框。",
@@ -41371,7 +44748,7 @@ public sealed class CraftThousand : OmniModuleBase
             ["J14"]="炼金术士",
             ["J15"]="烹调师",
             ["Title"]="生产职业流光系列肝武及若干成就自动",
-            ["Description"]="八个生产职业 1–100 级共 80 档制作次数成就。先看商店采购明细与总价，再按档、职业或整单制作。碎晶、水晶和非店售材料自备。",
+            ["Description"]="八个生产职业 1–100 级共 80 档制作次数成就。先看分档费用，再按档、职业或整单制作。可选本服交易板与商店比价或仅商店。",
             ["RouteStale"]="背包、余额或配方状态已变，请重新读取。",
             ["WaitingSpace"]="请腾出背包空位，最多等 30 分钟。\n新增空位后自动重算并继续。",
             ["ArtisanBusy"]="检测到其他制作插件或残留状态。请先关闭冲突的制作插件，再重新试算。",
@@ -41440,7 +44817,7 @@ public sealed class CraftThousand : OmniModuleBase
             ["Budget"]="预算或余额不足，请检查本批和本次上限。",
             ["Busy"]="当前操作或制作服务暂不可用，未发起新任务。请等空闲后再试。",
             ["Refused"]="外部插件拒绝执行，请检查功能开关和条件。",
-            ["Recheck"]="上次操作尚未核实。重新试算会核对回执和库存，结果不明时会保留订单。",
+            ["Recheck"]="上次操作尚未核实。请点「核对上次订单」检查回执和库存，试算不会结清旧单。",
             ["ResetPlan"]="原清单已变化或超过限制，请重新试算。",
             ["Shopping"]="正在向商人采购",
             ["Traveling"]="正在跨服",
@@ -41894,9 +45271,10 @@ public sealed class CraftThousand : OmniModuleBase
         switch(key)
         {
             case "InnRequired":return "尚未进入客房，请检查旅馆路线或调整制作地点。";
-            case "ReturnPending":return "上次跨服尚未结束，请核对订单后重新试算。";
+            case "ReturnPending":return "上次跨服尚未结束。请在交易所在服核对旧单，返回原服后再点「核对上次订单」。";
             case "RemoteUnavailable":return "商店采购暂不可用，请检查 Omni 商店和 GatherBuddyReborn。";
             case "KCrystalPrices":return "正在比较同大区报价";
+            case "SupplySeller":return "挂牌或卖方信息不完整，或可能由自己的雇员出售。未下单，请核对市场后重新比价。";
             case "KCheckingCrystals":case "Repricing":return "正在核对挂牌";
             case "KBuyingCrystals":return "正在补充水晶";
             case "KWaitingCrystal":return "暂无合适的水晶挂牌，等待自动重查";
@@ -41939,12 +45317,12 @@ public sealed class CraftThousand : OmniModuleBase
             case "ThousandPaused":return "本批已完成，继续前请刷新清单。";
             case "ResetPlan":return "进度或材料有变化，请重新试算。";
             case "SiteWorldTravel":case "SiteTravel":return "返回制作点";
-            case "RepeatNoRoute":return "缺少可用材料，请检查晶体、商店解锁和预算。";
-            case "Recheck":return "上笔订单还在核对，请先检查材料和制作状态。";
+            case "RepeatNoRoute":return "暂无可做的批次，请查看分档费用，核对市场整组、商店解锁与预算。";
+            case "Recheck":return "请先点「核对上次订单」。未确认的订单将保留。";
             case "RepeatPartial":return "制作提前结束，请核对成就和背包。";
             case "QuickNotPaused":return "简易制作未确认暂停，请检查游戏中的制作窗口。";
             case "KProgressWait":return "成就读数未及时返回，请等待同步后重新试算。";
-            case "CartChanged":case "CartRefresh":return "商店清单或库存已变化，请核对背包后重新试算。";
+            case "CartChanged":case "CartRefresh":return "货源、售价或库存有变化，未按旧价购买。请重新试算。";
             case "CartPartial":return "采购只完成了一部分，请核对背包和金币余额。";
             case "CartRefused":case "NoOffer":return "商店未接单，请检查商店解锁和所需材料。";
             case "MarketBusy":return "市场正在处理其他请求，请等当前交易结束。";
@@ -41959,7 +45337,7 @@ public sealed class CraftThousand : OmniModuleBase
             case "KStopped":return "已按要求停止";
             case "BatchPaused":return "已暂停";
             case "BatchVerifying":return "正在核对进度、背包和账本";
-            case "Scanning":return "正在试算商店费用";
+            case "Scanning":return "正在试算采购费用";
             case "LongLimit":return "每批最多制作";
             case "Cap":return "每批预算";
             case "CapAll":return "本次预算";
@@ -42005,12 +45383,182 @@ public sealed class CraftThousand : OmniModuleBase
     public override (string Label,Vector4 Color)? HeaderStatusLabel=>
         session is {Executing:true,ThousandActive:true} s && s.KReport?
             (KHeading(s),OmniToolbox.UI.Theme.OmniTheme.Tokens.Primary):null;
+    private bool compareMarket=true;
+    private bool tradeReference,tradeList,tradeFirstList;
+    private int tradeListPage;
+
+    private void ResetTradeView()
+    {
+        tradeReference=tradeList=tradeFirstList=false;
+        tradeListPage=0;
+    }
+    private bool TradeSelector()
+    {
+        bool previous=compareMarket;
+        if(Pill("本服比价",compareMarket))compareMarket=true;
+        NextTo("仅商店");
+        if(Pill("仅商店",!compareMarket))compareMarket=false;
+        if(previous==compareMarket)return false;
+        ResetTradeView();
+        return true;
+    }
+    private bool AllowTradeBuying=>config.Vendors && config.BatchCap>0 && config.GoalCap>0 && config.SessionCap>0;
+    private void TradeTerms()
+    {
+        if(!config.Vendors)Note("补货已关闭。本次只用库存，不向商店或交易板购买。可在设置中开启。");
+        else if(!AllowTradeBuying)Note("有一项预算为 0，本次只用库存，不购买材料或晶体。");
+        else Note(compareMarket?"本服整组含税价与商店比价，含晶体，余料优先复用。":
+            "仅查商店，不查询交易板。晶体和非店售材料只用库存。");
+    }
+    private static void TradeToken(string label,bool first=false)
+    {
+        if(!first)NextTo(label,.1f);
+        if(ImGui.CalcTextSize(label).X<=Width)ImGui.TextUnformatted(label);
+        else Text(label);
+    }
+    private static string TradeGil(long n)=>$"{n:N0} 金币";
+    // True while the non-binding forecast is shown. No launch controls on that view.
+    private bool TradeRows(Runner.TradeBill bill,uint selected,bool market)
+    {
+        if(Pill("本次清单",!tradeReference))tradeReference=false;
+        NextTo("全程参考");
+        if(Pill("全程参考",tradeReference))tradeReference=true;
+        var rows=tradeReference?bill.Forecast:bill.Rows;
+        if(selected!=0)rows=rows.Where(x=>x.Goal==selected).ToArray();
+        if(tradeReference)Note(market?"仅供参考，按库存和本服整组报价估算剩余次数，不受预算限制。":
+            "仅供参考，按店价估算剩余次数，不受预算限制。");
+        TradePanel.Draw(tradeReference?"TradeForecast":"TradeOrder",rows);
+        if(tradeReference)Note("切回本次清单后才能确认。");
+        return tradeReference;
+    }
+    private void TradePurchases(Runner.TradeBill bill,TradePlan.Line[] lines)
+    {
+        if(Pill(tradeList?"收起采购":"采购清单"))tradeList=!tradeList;
+        if(!tradeList)return;
+        if(lines.Length>1 || lines[0].Steps.Length>1)
+        {
+            string swap=tradeFirstList?"看全部采购":"看首批采购";
+            NextTo(swap);
+            if(Pill(swap)){tradeFirstList=!tradeFirstList;tradeListPage=0;}
+        }
+        // Each line already aggregates the lots from all its approved steps.
+        var needs=tradeFirstList?lines[0].Steps[0].Needs:
+            lines.SelectMany(line=>line.Needs);
+        // Only count new purchases. "Have" can include leftovers from an earlier lot.
+        var items=needs.Where(n=>n.Shop>0 || n.Lots.Length>0).GroupBy(n=>n.Item).ToArray();
+        if(items.Length==0){Note("无需补货。");return;}
+        int pages=(items.Length+3)/4;
+        tradeListPage=Math.Clamp(tradeListPage,0,pages-1);
+        TradeToken((tradeFirstList?"首批补货":"本次补货")+$" · {items.Length} 种",true);
+        if(pages>1)
+        {
+            TradeToken($"{tradeListPage+1} / {pages} 页");
+            if(tradeListPage>0){NextTo("上一页");if(Pill("上一页"))tradeListPage--;}
+            if(tradeListPage<pages-1){NextTo("下一页");if(Pill("下一页"))tradeListPage++;}
+        }
+        foreach(var group in items.Skip(4*tradeListPage).Take(4))
+        {
+            Text(bill.Names.GetValueOrDefault(group.Key)??$"物品 {group.Key}");
+            long shop=group.Sum(n=>(long)n.Shop);
+            if(shop>0)
+            {
+                TradeToken($"商店 × {shop:N0}",true);
+                TradeToken(TradeGil(group.Sum(n=>n.Vendor)));
+            }
+            int lots=group.Sum(n=>n.Lots.Length);
+            if(lots>0)
+            {
+                TradeToken($"本服交易板 {lots:N0} 组",true);
+                TradeToken($"共 {group.Sum(n=>n.Lots.Sum(o=>(long)o.Count)):N0} 个");
+                TradeToken("含税 "+TradeGil(group.Sum(n=>n.Board)));
+            }
+        }
+    }
+    private TradePlan.Line? TradeOrder(Runner.TradeBill bill,uint selected,out long amount,out long firstCost)
+    {
+        amount=firstCost=0;
+        var lines=bill.Lines.Where(x=>x.Count>0 && (selected==0 || x.Goal.Id==selected)).ToArray();
+        if(lines.Length==0 || bill.Count<=0)
+        {
+            Note(bill.Rows.Length>0 && bill.Rows.All(r=>r.Target>0 && r.Current>=r.Target)?
+                "已读取的档位均已达标。":"暂无可制作的项目。展开费用明细，点选职业和等级查看原因。");
+            return null;
+        }
+        var first=lines[0];
+        long count=lines.Sum(x=>(long)x.Count);
+        decimal sum=lines.Sum(x=>(decimal)x.Vendor+x.Board+x.Crystal);
+        if(lines.Any(x=>x.Pick==null || x.Steps.Length==0 || x.Vendor<0 || x.Board<0 || x.Crystal<0) ||
+            selected!=0 && lines.Length!=1 || selected==0 && (count!=bill.Count || sum!=bill.Total) ||
+            sum>config.SessionCap || !AllowTradeBuying && sum!=0 || bill.Total<sum)
+        {Note("报价或预算已变化，请重新试算。");return null;}
+        var step=first.Steps[0];
+        decimal initial=step.Needs.Sum(n=>(decimal)n.Vendor+n.Board);
+        if(step.Count<=0 || step.Count>first.Count || initial<0 || initial>sum || initial>config.BatchCap)
+        {Note("首批数量或金额待核对，请重新试算。");return null;}
+        amount=(long)sum;
+        firstCost=(long)initial;
+        TradeToken($"本次可做 {lines.Length} 档",true);
+        TradeToken($"共 {count:N0} 次");
+        TradeToken("首批 · "+L("J"+first.Goal.Job),true);
+        TradeToken($"{first.Goal.LevelMin}–{first.Goal.LevelMax} 级");
+        TradeToken(first.Pick!.Name);
+        TradeToken($"× {step.Count:N0}");
+        TradeToken(TradeGil(firstCost));
+        if(amount>0)TradePurchases(bill,lines);
+        Note(amount==0?"仅用库存，不购买材料或晶体。":"采购上限含交易板税费，传送费另计。");
+        return first;
+    }
+    private void DiscardOrderControl()
+    {
+        const string label="丢弃本单成品（不可撤销）";
+        bool compact=ImGui.CalcTextSize(label).X+2*Em>Width;
+        OmniControls.Checkbox(compact?"丢弃本单成品":label,ref cleanRun);
+        if(compact)Note("丢弃后不可撤销。");
+    }
+    private void ShowTradeK(Runner s,Runner.LongPage page,Runner.TradeBill bill)
+    {
+        if(selection!=0)
+        {
+            Text(KTitle(selection)+" · 单档独立试算");NextTo("全部可做");
+            if(Pill("全部可做")){selection=0;cleanRun=false;ResetTradeView();return;}
+        }
+        if(!string.IsNullOrWhiteSpace(bill.Notice))Note(bill.Notice);
+        if(page.RepeatHint.Length>0)Note(page.RepeatHint);
+        if(selection==0)
+        {
+            if(Pill("选一档")){tab=1;cleanRun=false;ResetTradeView();return;}
+            NextTo("本次清单");
+        }
+        if(TradeRows(bill,selection,true))return;
+        var first=TradeOrder(bill,selection,out long amount,out long firstCost);
+        if(s.CleanupUnconfirmed)Note(L("CleanupUnconfirmed"));
+        else if(first!=null)
+        {
+            DiscardOrderControl();
+            if(cleanRun)Note("保留优质品、旧库存和后续所需材料。记录不全时保留整批。");
+            bool whole=scope==0 && selection==0;
+            string start=whole?"按报价制作":selection!=0?"开始此项":"按清单制作";
+            TradeToken($"「{start}」采购上限",true);TradeToken(TradeGil(amount));
+            if(Pill(start,true,true)){LaunchK(s,selection,cleanRun,false,whole);return;}
+            if(Runner.TradeSingle(first))
+            {
+                NextTo("仅做首批");
+                if(Pill("仅做首批")){LaunchK(s,selection,cleanRun,true);return;}
+                TradeToken("仅做首批的采购上限",true);TradeToken(TradeGil(firstCost));
+            }
+            else Note("整组数量超过首批所需，余料由后续批次共用，无法只做首批。");
+        }
+        if(Pill("重新试算"))PreviewK(s,scope);
+    }
     private bool PreviewK(Runner s,uint job)
     {
         // A failed replacement quote must not leave the former crystal order launchable.
         if(!s.Active && !s.Executing && !s.ThousandActive && s.Counts is {Status:"LongReady"})s.ForgetCounts();
         if (s.ArtisanPending) { notice=L("ArtisanRestore"); return false; }
         if (resetPending || !s.KPreview(config,job)) {notice=s.ProviderIssue is "KActor" or "KSettling" or "KOldBell" or "KMarketRelease"?L(s.ProviderIssue):"请在角色空闲时重新试算。";return false;}
+        if(s.Counts?.Long is not { } page){notice="未生成清单，请重新试算。";return false;}
+        page.UseTrade=compareMarket;
+        ResetTradeView();
         cleanRun=showDeficit=showPurchases=false;billPage=0;scope=job;selection=expandedGoal=0;tab=0;notice=orderLabel=controlNote="";
         return true;
     }
@@ -42122,7 +45670,7 @@ public sealed class CraftThousand : OmniModuleBase
         "ThousandDone"=>"重新试算可查看更新后的成就进度。",
         "RepeatBatchDone" or "KStopped" or "Cancelled" or "Interrupted"=>"如要继续，请重新试算剩余项目。",
         "CrystalPrice" or "CrystalStack" or "CrystalUnavailable" or "CrystalChanged"=>
-            "请补足水晶，或检查每颗上限和购买范围后重新试算。",
+            "请核对晶体库存与采购预算，再重新试算。",
         "CrystalBudget" or "CrystalLimit" or "Budget"=>"请核对金币余额和各项预算，再试算可做的批次。",
         "VulcanPaused" or "VulcanRequired"=>"请核对 GBR 的 Vulcan 制作状态，再重新试算。",
         "CleanCancelled" or "CleanChanged" or "CleanBlocked" or "CleanupUnconfirmed" or "BatchCleanupPending"=>
@@ -42150,6 +45698,7 @@ public sealed class CraftThousand : OmniModuleBase
         string cost=$"已记账 {Money(s.KSpent)}";
         NextTo(cost,0);Text(cost);
         if(s.Cleaned>0)Text($"已确认清理 {s.Cleaned:N0} 格");
+        if(!hud)ShowCountCosts(s);
         ImGui.Spacing();
     }
     private string KNext(Runner s)
@@ -42290,7 +45839,9 @@ public sealed class CraftThousand : OmniModuleBase
             changed|=Field("GoalCap",config.GoalCap,0,999999999,n=>config.GoalCap=n);
             Note("按背包空位分批。三项预算中任一项为 0，只用库存。传送费另计。");
             Note("整单、职业、单档和首批均受三项预算限制。采购也不能超出试算金额。");
-            Note("仅向金币商店购买。碎晶、水晶和非店售材料请自备。");
+            bool replenish=config.Vendors;
+            if(OmniControls.Checkbox("允许补货",ref replenish)){config.Vendors=replenish;changed=true;}
+            TradeTerms();
         }
         else
         {
@@ -42346,10 +45897,10 @@ public sealed class CraftThousand : OmniModuleBase
             _=>(67852300,75)
         };
         int bands=scope==0?GoalBands.TotalBands:GoalBands.BandsPerJob;
-        Text($"从零参考　{Money(amount)}");
+        Text("从零制作 · 店价对照");NextTo(Money(amount),0);Text(Money(amount));
         Note($"已计价 {count} / {bands} 档，按商店全解锁、无库存、不复用产物计算。");
-        if(bands>count)Note($"另 {bands-count} 档需自备，未计价。可在成就页查看用料示例。");
-        Note("只向金币商店采购。碎晶、水晶自备，传送费另计。");
+        if(bands>count)Note($"另 {bands-count} 档没有完整店价，未计入。");
+        Note("店价对照不含晶体、交易板和传送费，实际金额请先试算。");
     }
     private static string StockExample(uint id,int n)=>id switch
     {
@@ -42437,7 +45988,8 @@ public sealed class CraftThousand : OmniModuleBase
     }
     private void AchievementRows(Runner s,LongPlan.Report plan,Runner.LongPage page)
     {
-        Note("点选成就查看本档单独试算。不同档可能共用库存，请勿相加。");
+        Note(page.UseTrade?"每档按当前库存独立试算，金额不可相加。选好后仍需确认制作。":
+            "点选成就查看本档单独试算。不同档可能共用库存，请勿相加。");
         if(Pill("未完成",hideDone))hideDone=true;
         NextTo("全部");if(Pill("全部",!hideDone))hideDone=false;
         NextTo("返回制作");if(Pill("返回制作")){tab=0;return;}
@@ -42458,7 +46010,7 @@ public sealed class CraftThousand : OmniModuleBase
                 Column("成就",slim?8.8f:11f);
                 if(!slim)Column("等级",5.5f);
                 Column("进度",9.4f);
-                if(!dense){Column("本次店价",7.5f);Column("制作时间",7.4f);}
+                if(!dense){Column(page.UseTrade?"单档费用":"本次店价",7.5f);Column(page.UseTrade?"成就进度":"制作时间",7.4f);}
                 ImGui.TableSetupScrollFreeze(0,1);ImGui.TableHeadersRow();
                 for(int j=0;j<plan.Rows.Length;j++)
                 {
@@ -42476,9 +46028,21 @@ public sealed class CraftThousand : OmniModuleBase
                     int col=1;
                     if(!slim){ImGui.TableSetColumnIndex(col++);ImGui.TextUnformatted($"{goal.LevelMin}–{goal.LevelMax}");}
                     ImGui.TableSetColumnIndex(col++);
-                    ImGui.TextUnformatted(row.Left==0?"已完成":$"{goal.Total-row.Left:N0} / {goal.Total:N0}");
+                    string progress=row.Left==0?"已完成":$"{goal.Total-row.Left:N0} / {goal.Total:N0}";
+                    ImGui.TextUnformatted(ImGui.CalcTextSize(progress).X<=Width?progress:$"{goal.Total-row.Left}/{goal.Total}");
                     if(!dense)
                     {
+                        if(page.UseTrade)
+                        {
+                            var price=page.Trade?.For(goal.Id).Rows.FirstOrDefault(x=>x.Goal==goal.Id);
+                            ImGui.TableSetColumnIndex(col++);
+                            string tradeCell=price is {Count:>0,Vendor:>=0,Board:>=0,Crystal:>=0}?
+                                $"{(decimal)price.Vendor+price.Board+price.Crystal:N0}":row.Left==0?"—":"待估";
+                            ImGui.TextUnformatted(ImGui.CalcTextSize(tradeCell).X<=Width?tradeCell:"点行查看");
+                            ImGui.TableSetColumnIndex(col);
+                            ImGui.TextUnformatted(KPercent(goal.Total-row.Left,goal.Total));
+                            continue;
+                        }
                         bool ready=row.Left>0 && q.BatchCount>0;
                         ImGui.TableSetColumnIndex(col++);
                         ImGui.TextUnformatted(!ready?"—":q.Gil is long cost?$"{cost:N0}":"待估");
@@ -42498,6 +46062,19 @@ public sealed class CraftThousand : OmniModuleBase
         {
             string left=$"还需 {focus.Left:N0} 次";
             NextTo(left,0);Note(left);
+        }
+        if(page.UseTrade)
+        {
+            if(page.Trade?.For(focus.Goal.Id).Rows.FirstOrDefault(r=>r.Goal==focus.Goal.Id) is not { } chosen)
+            {Note("此档暂无报价。");return;}
+            TradePanel.Draw("TradeSingleBand",[chosen]);
+            if(chosen.Count>0 && focus.Left>0)
+            {
+                Text($"本次 {chosen.Recipe} × {chosen.Count:N0}");
+                if(Pill("只做这项")){selection=chosen.Goal;tab=0;cleanRun=false;ResetTradeView();}
+            }
+            else if(chosen.Note.Length>0)Note(chosen.Note);
+            return;
         }
         ShowBill(page.Standalone[at],focus,page.Forecast[at]);
         if(focus.Left>0 && page.Standalone[at].BatchCount>0 && Pill("只做这项"))
@@ -42532,6 +46109,8 @@ public sealed class CraftThousand : OmniModuleBase
     }
     private void ShowPlans(Runner s)
     {
+        if(TradeSelector()){ClearChoice(s);return;}
+        TradeTerms();
         bool details=tab==1;
         if(s.Counts is not {Long:{Result:{ } plan} page} || !s.KReady(config,scope))
         {
@@ -42544,12 +46123,34 @@ public sealed class CraftThousand : OmniModuleBase
             ImGui.Spacing();
             SupplyBar();
             if(Pill("试算清单",true,true) && PreviewK(s,scope) && details)tab=1;
-            const string hint="读取成就和背包，不花金币。";
+            const string hint="仅查价，不下单或制作。";
             NextTo(hint,0);Note(hint);
             return;
         }
         KOverview(plan);
+        if(page.UseTrade!=compareMarket)
+        {
+            Note("采购方式已变化，请重新试算。");
+            if(Pill("重新试算"))PreviewK(s,scope);
+            return;
+        }
+        if(page.UseTrade)
+        {
+            if(page.Trade is not { } trade)
+            {
+                Note("当前报价不可用，请重新试算。");
+                if(Pill("重新试算"))PreviewK(s,scope);
+                return;
+            }
+            if(details){AchievementRows(s,plan,page);return;}
+            ShowTradeK(s,page,trade.For(selection));return;
+        }
         if(details){AchievementRows(s,plan,page);return;}
+        if(page.Trade is { } shop)
+        {
+            if(selection!=0)Note("以下为整单分布。单档独立核价见下方。");
+            if(TradeRows(shop,0,false))return;
+        }
         int i=Array.FindIndex(plan.Rows,r=>r.Goal.Id==selection);
         if(i<0)selection=0;
         bool whole=scope==0 && i<0;
@@ -42628,7 +46229,7 @@ public sealed class CraftThousand : OmniModuleBase
             NextTo("查看用料");
             if(Pill("查看用料")){expandedGoal=goal.Id;hideDone=true;tab=1;return;}
             ImGui.Spacing();
-            OmniControls.Checkbox("丢弃本单成品（不可撤销）",ref cleanRun);
+            DiscardOrderControl();
             if(cleanRun)Note("保留优质品、旧库存和后续所需材料。记录不全时保留整批。");
             string start=whole?"按报价制作":i>=0?"开始此项":"按清单制作";
             Text($"「{start}」采购上限");
@@ -42649,7 +46250,7 @@ public sealed class CraftThousand : OmniModuleBase
     {
         if(session is not { } s || s.Life.IsStopping){Text("请先启用模块。");return false;}
         if(resetPending){FinishReset(s);if(resetPending){Text("正在恢复设置");return false;}}
-        if(s.Executing && s.ThousandActive && s.KReport){LiveK(s,false);return false;}
+        if(s.Executing && s.ThousandActive && s.KReport){LiveK(s,false);ShowCountCosts(s);return false;}
         if(s.ThousandActive || s.Executing)
         {
             Text("正在核对本单归属和制作状态。请等角色加载完成，勿重复启动。");
@@ -42657,9 +46258,14 @@ public sealed class CraftThousand : OmniModuleBase
         }
         if(s.Active)
         {
+            if(s.KReceiptActive)
+            {
+                Text("正在核对上次订单和库存。请暂时不要交易或整理背包。");
+                return false;
+            }
             if(s.Counts is {Long:{Expected:>0} p} v)
             {
-                Text(v.Rows.Count<p.Expected?$"正在读取成就　{v.Rows.Count} / {p.Expected} 档":"成就已读取，正在核对配方和材料");
+                Text(v.Status=="Quoting"?"正在核对本服报价，只查价不下单":v.Rows.Count<p.Expected?$"正在读取成就　{v.Rows.Count} / {p.Expected} 档":"成就已读取，正在核对配方和材料");
                 Meter(v.Rows.Count,p.Expected,false);
             }
             else Text(L(s.Message));
@@ -42676,6 +46282,17 @@ public sealed class CraftThousand : OmniModuleBase
         if(JobBar(s))return true;
         ImGui.Spacing();
         if(s.KWaitingForFinish)Note(L(s.KWaitingMarketReceipt?"KMarketRelease":"KSettling"));
+        if(Pill("核对上次订单"))
+        {
+            if(s.KRecheck())
+            {
+                notice="";
+                ResetTradeView();
+            }
+            else notice=s.ProviderIssue.Length>0?L(s.ProviderIssue):L("KSettling");
+            return false;
+        }
+        if(s.KReceiptNote.Length>0)Note(s.KReceiptNote);
         if(notice.Length>0)Note(notice);
         ShowPlans(s);
         return false;
