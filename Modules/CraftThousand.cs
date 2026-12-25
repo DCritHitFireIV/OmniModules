@@ -1,4 +1,4 @@
-// CraftThousand 1.0.0-k8 | Omni Toolbox API 1 | 巧匠千次制作
+// CraftThousand 1.0.0-k9 | Omni Toolbox API 1 | 生产职业流光系列肝武及若干成就自动
 #nullable enable
 using System;
 using System.Collections.Generic;
@@ -115,24 +115,46 @@ public sealed class CraftThousand : OmniModuleBase
     }
     internal static class GoalBands
     {
-        // Each CN band spans jobs 8..15 in crafting-goals.csv. Validate against
-        // the actual game row before using a recipe or accepting a progress value.
-        private static readonly (uint Id,uint Key)[] Bands =
+        // CN levels 1–50 are grouped by job. Order 6 is the aggregate award.
+        // Levels 51–100 have one contiguous job block per band.
+        internal const int BandsPerJob=10, TotalBands=8*BandsPerJob, MaxBandTotal=3000;
+        private static readonly int[] LowerTotals=[50,300,750,1500,MaxBandTotal];
+        private static readonly (uint Id,uint Key)[] Upper =
             [(1301,378),(1848,573),(2280,757),(2928,957),(3467,1099)];
+        private static (uint Id,uint Key,int Total) Band(uint job,int index)
+        {
+            uint j=job-8;
+            if (index<5) return (137+6*j+(uint)index,23+5*j+(uint)index,LowerTotals[index]);
+            var first=Upper[index-5];
+            return (first.Id+j,first.Key+j,1000);
+        }
+        // A lowered cap cannot reclaim previously spent gil. A verified count
+        // goal may still use owned materials, but may not spend beyond this cap.
+        internal static long SpendingRoom(Target target,int cap,long paid)
+        {
+            if (cap is <0 or >999999999 || paid<0) return -1;
+            long room=(long)cap-paid;
+            if (target.Kind!=GoalKind.Count) return room;
+            if (!ForJob(target.Job).Any(t=>Matches(t,target))) return -1;
+            return Math.Max(0L,room);
+        }
+        internal static int CapForLevel(int level)=>
+            level is <1 or >100 ? 0 : level<=50 ? LowerTotals[(level-1)/10] : 1000;
         internal static bool MatchesSheet(Target t,uint id,uint category,int order,uint key,uint total)
         {
-            if (order is <7 or >11 || t.Job is <8 or >15 || t.Kind!=GoalKind.Count) return false;
-            var first=Bands[order-7];
-            return id==t.Id && id==first.Id+t.Job-8 && category==t.Job+16 && key==first.Key+t.Job-8 &&
-                total==1000 && t.Total==1000 && Count(order)==(t.LevelMin,t.LevelMax);
+            if (t.Job is <8 or >15 || t.Kind!=GoalKind.Count || order is <1 or 6 or >11) return false;
+            var expected=Band(t.Job,order<=5 ? order-1 : order-2);
+            return id==t.Id && id==expected.Id && category==t.Job+16 && key==expected.Key &&
+                total==expected.Total && t.Total==expected.Total && Count(order)==(t.LevelMin,t.LevelMax);
         }
         internal static IEnumerable<Target> ForJob(uint job)
         {
             if (job is <8 or >15) yield break;
-            for (int i=0;i<Bands.Length;i++)
+            for (int i=0;i<BandsPerJob;i++)
             {
-                var (lo,hi)=Count(7+i);
-                yield return new(Bands[i].Id+job-8,$"{lo}-{hi}","",job,GoalKind.Count,1000,lo,hi);
+                var band=Band(job,i);
+                var (lo,hi)=Count(i<5 ? i+1 : i+2);
+                yield return new(band.Id,$"{lo}-{hi}","",job,GoalKind.Count,band.Total,lo,hi);
             }
         }
         internal static Target? Find(uint job,string key) => ForJob(job).FirstOrDefault(t =>
@@ -1084,8 +1106,9 @@ public sealed class CraftThousand : OmniModuleBase
             int reserve, long budget, CancellationToken ct)
         {
             ct.ThrowIfCancellationRequested();
-            // Only the 1,000-craft level bands use this read-only planner.
-            if (remaining is <= 0 or > 1000 || limit < 0 || eligible.Length == 0) return (new(), new());
+            // The two largest low-level bands can each exceed 1,000 crafts.
+            if (remaining is <=0 or >GoalBands.MaxBandTotal || limit<0 || eligible.Length==0 ||
+                eligible.Any(p=>remaining>GoalBands.CapForLevel(p.Level))) return (new(),new());
             int wanted = limit == 0 ? remaining : Math.Min(limit, remaining);
             int floor = Math.Max(5, reserve);
             long cash = Math.Min(bag.Gil, budget);
@@ -1282,7 +1305,8 @@ public sealed class CraftThousand : OmniModuleBase
             var rows=routes.Where(r=>r.FirstBatch>0).ToArray();
             if (rows.Length==0) return none;
             int left=rows[0].Left;
-            if (left is <=0 or >1000 || rows.Any(r=>r.Left!=left || r.Recipe.Job!=rows[0].Recipe.Job)) return none;
+            if (left is <=0 or >GoalBands.MaxBandTotal || rows.Any(r=>r.Left!=left ||
+                r.Recipe.Job!=rows[0].Recipe.Job || left>GoalBands.CapForLevel(r.Recipe.Level))) return none;
             reserve=Math.Max(5,reserve);
             int bound=Math.Min(Math.Max(0,bag.Free-reserve),limit==0?left:Math.Min(limit,left));
             cap=Math.Min(cap,bag.Gil);
@@ -1420,7 +1444,6 @@ public sealed class CraftThousand : OmniModuleBase
             internal readonly Dictionary<uint,OfferAt> Offers=new();
             internal readonly HashSet<uint> Verified=new(),Quick=new(),High=new(),Learned=new();
         }
-        private static readonly int[] Totals=[50,300,750,1500,3000];
         internal static IEnumerable<Target> Targets(uint job,bool rebuild=false)
         {
             if (job is <8 or >15) yield break;
@@ -1433,20 +1456,17 @@ public sealed class CraftThousand : OmniModuleBase
                 yield return new(2807+j,"第四期升歌文化区","",job,GoalKind.Restoration,100);
                 yield break;
             }
-            for (int i=0;i<5;i++)
-                yield return new(137+6*j+(uint)i,$"{i*10+1}-{i*10+10}","",job,GoalKind.Count,Totals[i],i*10+1,i*10+10);
             foreach (var band in GoalBands.ForJob(job)) yield return band;
             yield return new(1321+j,"优质制作","",job,GoalKind.Quality,10000);
         }
         internal static bool MatchesSheet(Target t,uint id,uint category,int order,uint key,uint total)
         {
             if (t.Job is <8 or >15 || t.Id!=id || category!=t.Job+16 || total!=t.Total) return false;
-            if (t.Kind==GoalKind.Count && t.LevelMin>=51) return GoalBands.MatchesSheet(t,id,category,order,key,total);
+            if (t.Kind==GoalKind.Count) return GoalBands.MatchesSheet(t,id,category,order,key,total);
             if (!Targets(t.Job,t.Kind==GoalKind.Restoration).Contains(t)) return false;
             uint j=t.Job-8;
             return order switch
             {
-                >=1 and <=5=>t.Kind==GoalKind.Count && id==137+6*j+(uint)(order-1) && key==23+5*j+(uint)(order-1),
                 44=>id==1321+j && key==203+j,
                 102=>id==2491+3*j && key==827+j,
                 130=>id==2527+j && key==840+j,
@@ -1594,7 +1614,7 @@ public sealed class CraftThousand : OmniModuleBase
                 // also prevents one expensive refill from hiding in a mostly
                 // free batch. Both preview and execution use this same window.
                 int maximum=Math.Min(left,limit);
-                if (p.Level is >=51 and <=100 && parts.Length>0 && parts.All(n=>n.Count>0))
+                if (p.Level is >=1 and <=100 && parts.Length>0 && parts.All(n=>n.Count>0))
                 {
                     int heldCrafts=parts.Min(n=>bag.Have(n.Item)/n.Count);
                     if (heldCrafts>0) maximum=Math.Min(maximum,heldCrafts);
@@ -1662,15 +1682,20 @@ public sealed class CraftThousand : OmniModuleBase
             Add(new(263222,"夏劳尼荒野 · 佩亚佩维",70775,"尼托维凯的老主顾",0),
                 (44860,3,100,400),(44862,5,100,900));
             Add(new(262182,"格里达尼亚旧街 · 奥·洛约德"),
+                (5503,20,100,8),
+                (5432,17,100,5),(5228,4,100,2),(5197,5,100,10),(5324,11,100,10),
+                (5333,10,100,3),(5487,23,100,3),(5518,22,100,3),
                 (4751,37,100,4),(4752,35,100,4),(4753,34,100,4),(4764,31,100,58),(4772,36,100,5),
                 (4850,33,100,2),(5056,7,100,9),(5091,8,100,13),(5106,3,100,2),(5107,2,100,2),
                 (5275,14,100,8),(5291,13,100,4),(5341,9,100,2),(5380,0,100,2),(5482,19,100,8),
                 (5489,26,100,4),(5510,25,100,13),(5519,24,100,3));
             Add(new(262174,"利姆萨上层甲板 · 乔西"),
+                (4803,13,100,12),
                 (4777,25,100,7),(4778,26,100,12),(4804,14,100,16),(5551,5,100,21));
             Add(new(262208,"格里达尼亚旧街 · 小约翰"),
                 (4826,1,100,4),(4827,2,100,57));
             Add(new(262177,"乌尔达哈来生回廊 · 艾丝米奈特"),
+                (5534,21,100,8),(4795,29,100,10),
                 (4831,27,100,16),(5442,13,100,25),(5492,19,100,7));
             Add(new(262175,"乌尔达哈来生回廊 · 琪琪玛"),
                 (5276,8,100,31),(5319,10,100,22),(5343,5,100,10));
@@ -1694,13 +1719,19 @@ public sealed class CraftThousand : OmniModuleBase
             Add(new(262693,"黑衣森林东部林区 · 妖精族杂用商人",66789,"某博物学家的烦恼",66789),
                 (5336,4,100,186));
             Add(new(262694,"拉诺西亚外地 · 地灵族杂用商人",66857,"反抗之火？",66857),
+                (5549,6,100,128),
                 (5436,0,100,238),(5528,5,100,82));
             Add(new(262695,"西拉诺西亚 · 鱼人族杂用商人",66911,"光荣之地的血族",66911),
+                (4847,0,100,2),
                 (4853,3,100,2),(4857,5,100,8));
             // The Ixal vendor opens at 67023. Walnut Lumber itself
             // requires 67025 (Friendly). Do not unlock it with the shop alone.
             items.Add(5371,new(new(262696,"黑衣森林北部林区 · 鸟人族杂用商人（友好 3）",
                 67025,"来自格里达尼亚的少年",67023),8,100,219,67025));
+            Add(new(262696,"黑衣森林北部林区 · 鸟人族杂用商人",67023,"迎风而上的空力团",67023),
+                (5402,4,100,33));
+            items.Add(5409,new(new(262696,"黑衣森林北部林区 · 鸟人族杂用商人（友好 3）",
+                67025,"来自格里达尼亚的少年",67023),10,100,238,67025));
             Add(new(263034,"田园郡 · 素材商人"),
                 (5366,0,100,2448),(12518,5,100,2376),(12519,7,100,2652),(12521,15,100,2856),(12561,13,100,2520),
                 (12562,17,100,3213),(12563,18,100,3276),(12564,19,100,3402),(12590,25,100,3618),(12594,23,100,1887),
@@ -1730,6 +1761,23 @@ public sealed class CraftThousand : OmniModuleBase
         internal static readonly Dictionary<uint,Entry> Registry=new()
         {
             [1008]=new(new(1008,8,5361,1,1,[new(5380,3),new(4,1)]),true,true,false),
+            [1757]=new(new(1757,8,6515,1,31,[new(5371,3),new(5503,3),new(4,3),new(3,3)]),false,false,false),
+            [1026]=new(new(1026,8,2406,1,11,[new(5364,1),new(5056,1),new(5228,1),new(4,1),new(3,1)]),true,true,false),
+            [1030]=new(new(1030,8,1998,1,13,[new(5402,1),new(5432,1),new(5492,1),new(4,1),new(3,1)]),true,true,false),
+            [1068]=new(new(1068,8,1915,1,31,[new(5364,2),new(5409,1),new(5058,1),new(5319,1),new(4,3),new(3,3)]),true,true,false),
+            [37]=new(new(37,9,1684,1,13,[new(5056,2),new(5276,1),new(2,1),new(5,1)]),true,true,false),
+            [170]=new(new(170,10,5056,1,1,[new(5106,2),new(5107,1),new(3,1)]),true,true,false),
+            [225]=new(new(225,10,5058,1,26,[new(5528,1),new(5111,2),new(3,2)]),true,true,false),
+            [670]=new(new(670,11,5258,1,6,[new(5228,2),new(4,1)]),true,true,false),
+            [682]=new(new(682,11,2058,1,12,[new(5197,1),new(5056,1),new(4,1),new(2,1)]),true,true,false),
+            [772]=new(new(772,11,2121,1,31,[new(5197,1),new(5436,2),new(4,3),new(2,3)]),true,true,false),
+            [342]=new(new(342,12,3319,1,14,[new(5276,1),new(5324,1),new(5333,1),new(5,1),new(4,1)]),true,true,false),
+            [545]=new(new(545,13,3343,1,22,[new(5325,1),new(5334,1),new(5276,2),new(6,2),new(4,1)]),true,true,false),
+            [1118]=new(new(1118,14,4551,3,12,[new(5487,1),new(5534,1),new(4795,1),new(7,1),new(6,1)]),true,true,false),
+            [1163]=new(new(1163,14,4580,3,36,[new(5489,1),new(5554,1),new(5549,1),new(7,4),new(6,4)]),true,true,false),
+            [901]=new(new(901,15,4847,6,1,[new(5518,1),new(2,1)]),true,true,false),
+            [925]=new(new(925,15,4855,3,11,[new(4803,2),new(2,1)]),true,true,false),
+            [933]=new(new(933,15,4861,6,14,[new(4826,1),new(4847,1),new(4751,1),new(2,1)]),true,true,false),
             [1]=new(new(1,9,5056,1,1,[new(5106,2),new(5107,1),new(2,1)]),true,true,false),
             [171]=new(new(171,10,5091,1,2,[new(5056,1),new(3,1)]),true,true,false),
             [663]=new(new(663,11,5062,1,1,[new(5106,3),new(4,1)]),true,true,false),
@@ -4586,7 +4634,7 @@ public sealed class CraftThousand : OmniModuleBase
         }
     }
 
-    // A common procurement forecast for 8 professions x 5 counters. No order or
+    // A common procurement forecast across all profession and level bands. No order or
     // cleanup is encoded here. A historical achievement value cannot be inferred
     // from inventory, recipe marks or previous receipts.
     internal sealed record CountPortfolio(CountPortfolio.Band[] Bands,CountPortfolio.Material[] Materials,
@@ -4787,7 +4835,7 @@ public sealed class CraftThousand : OmniModuleBase
             Bag stock,int reserve,long batch,long session,long goalCap,CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
-            if (counters.Count!=40 || batch<0 || session<0 || goalCap<0 || stock.Gil<0 ||
+            if (counters.Count!=GoalBands.TotalBands || batch<0 || session<0 || goalCap<0 || stock.Gil<0 ||
                 stock.Free is <0 or >140 || data.Route!=Route.Field ||
                 data.Make.Count!=0 || data.Field.Count!=0 || eligible.Select(r=>r.Id).Distinct().Count()!=eligible.Length ||
                 !stock.ValidAmounts) return null;
@@ -5059,7 +5107,7 @@ public sealed class CraftThousand : OmniModuleBase
             IReadOnlyDictionary<uint,Progress> counters,Bag stock,CancellationToken token=default)
         {
             token.ThrowIfCancellationRequested();
-            if (original is not {Bands:{Length:40},Materials:not null,KnownGil:>=0} || counters.Count!=40 ||
+            if (original is not {Bands:{Length:GoalBands.TotalBands},Materials:not null,KnownGil:>=0} || counters.Count!=GoalBands.TotalBands ||
                 stock.Gil<0 || stock.Free is <0 or >140 || !stock.ValidAmounts ||
                 original.Limit<0 || original.Limit>stock.Gil || original.FirstFree<0 ||
                 original.FirstFree>Math.Max(0,stock.Free-5) || data.Route!=Route.Field ||
@@ -5072,7 +5120,7 @@ public sealed class CraftThousand : OmniModuleBase
                     token.ThrowIfCancellationRequested();
                     if (r==null || !menu.TryAdd(r.Id,r)) return null;
                 }
-                var picks=new List<Pick>[40];
+                var picks=new List<Pick>[original.Bands.Length];
                 var targets=Enumerable.Range(8,8).SelectMany(j=>GoalBands.ForJob((uint)j)).ToArray();
                 for (int i=0;i<targets.Length;i++)
                 {
@@ -5157,13 +5205,13 @@ public sealed class CraftThousand : OmniModuleBase
             IReadOnlyDictionary<uint,Progress> counters,Bag stock,int reserve,CancellationToken token=default)
         {
             token.ThrowIfCancellationRequested();
-            if (plan is not {Bands.Length:40,Remaining:>0} || counters.Count!=40 ||
+            if (plan is not {Bands.Length:GoalBands.TotalBands,Remaining:>0} || counters.Count!=GoalBands.TotalBands ||
                 stock.Free is <0 or >140 || stock.Gil<0 || !stock.ValidAmounts ||
                 data.Route!=Route.Field || data.Make.Count!=0 || data.Field.Count!=0 ||
                 stock.Free<=Math.Max(5,reserve) || stock.Free-Math.Max(5,reserve)!=plan.FirstFree ||
                 plan.Limit<0 || stock.Gil<plan.Limit || mix!=null &&
                     (mix.Remaining!=plan.Remaining || (mix.Unplanned<0 || mix.Unplanned>plan.Unplanned) ||
-                     mix.Bands.Length!=40 || mix.OriginalGil!=plan.KnownGil ||
+                     mix.Bands.Length!=plan.Bands.Length || mix.OriginalGil!=plan.KnownGil ||
                      mix.Limit!=plan.Limit || mix.FirstFree!=plan.FirstFree)) return null;
             try
             {
@@ -8222,10 +8270,11 @@ public sealed class CraftThousand : OmniModuleBase
         }
         internal bool Valid(ulong owner,uint world)=>At>0 && At<=253402300799999 &&
             Version is {Length:>0 and <=64} && Guid.TryParseExact(Run,"N",out _) && Owner==owner && World==world &&
-            Batch>=0 && Attempts>=0 && Completed is >=0 and <=40 && Current>=0 && Target is >=0 and <=1000 &&
+            Batch>=0 && Attempts>=0 && Completed is >=0 and <=GoalBands.TotalBands && Current>=0 && Target>=0 &&
             Current<=Target && Paid>=0 && Free is >=0 and <=140 && Cleaned>=0 && Cleaned<=Attempts &&
             State is "Verified" or "Skipped" or "Paused" or "Complete" && Hex64(BagDigest) &&
-            ((Job is >=8 and <=15 && Goal>0) || Job==0 && Goal==0);
+            ((Job==0 && Goal==0 && Target==0) || Job is >=8 and <=15 &&
+                GoalBands.ForJob(Job).Any(t=>t.Id==Goal && (Target==t.Total || Target==0 && State=="Paused")));
     }
     internal sealed record ReceiptLine(uint Item,int Nq,int Hq,int Count,bool High,long Ceiling=0);
     internal sealed record Charge(
@@ -9397,7 +9446,7 @@ public sealed class CraftThousand : OmniModuleBase
             !DalamudServices.Condition[ConditionFlag.ParticipatingInCrossWorldPartyOrAlliance] &&
             DalamudServices.PartyList.Length>=2;
         internal static void WarnTravelParty() =>
-            DalamudServices.ChatGUI.Print("[巧匠千次制作] "+Runner.LeavePartyText);
+            DalamudServices.ChatGUI.Print("[生产职业流光系列肝武及若干成就自动] "+Runner.LeavePartyText);
         internal static string ReturnName(uint world)
         {
             if (world==0 || world==World || Character==0 || InTransit ||
@@ -10874,6 +10923,8 @@ public sealed class CraftThousand : OmniModuleBase
             {
                 if (++work % 100 == 0) yield return work;
                 if (countStudy!=null && a.RowId!=countStudy.Id) continue;
+                if (countStudy!=null && !GoalBands.MatchesSheet(countStudy,a.RowId,a.AchievementCategory.RowId,
+                        a.Order,a.Key.RowId,a.Data[0].RowId)) throw new Halt("CountMismatch");
                 var category = a.AchievementCategory.RowId;
                 if (category is < 24 or > 31 || a.Order >= 180 || a.RowId is >= 3702 and <= 3725 or >= 3902 and <= 3909) continue;
                 uint owner = category - 16;
@@ -14588,7 +14639,7 @@ public sealed class CraftThousand : OmniModuleBase
             {
                 DalamudServices.PluginLog.Information($"[CraftThousand.Retainer] DR AutoRetainerWork {step}");
                 if (step=="restore-pending")
-                    DalamudServices.ChatGUI.Print("[巧匠千次制作] 尚未确认 DR 自动管理雇员已恢复。请用原角色关闭雇员窗口。");
+                    DalamudServices.ChatGUI.Print("[生产职业流光系列肝武及若干成就自动] 尚未确认 DR 自动管理雇员已恢复。请用原角色关闭雇员窗口。");
             }
             catch (Exception) { }
         }
@@ -16250,6 +16301,8 @@ public sealed class CraftThousand : OmniModuleBase
                 picked=LongPlan.WithStock(picked,()=>RepeatStock(order.Goal,order.Seen,Catalog.Data,Catalog,
                     order.Initial,MinimumFree,cfg.LongLimit,ForRecipe,preferred:plannedRecipe));
             if (picked==null) throw new Halt("RepeatNoRoute");
+            if (ThousandActive && (plannedRecipe==0 || picked.Recipe.Id!=plannedRecipe || !KAffordable(order.Goal,picked)))
+                throw new Halt("ResetPlan");
             if (ThousandStockOnly && (picked.Spend!=0 || picked.Needs.Any(n=>n.Buy!=0 || n.Held!=n.Needed) ||
                 !ThousandInventory && (order.Goal.Kind!=GoalKind.Count || account.Total(order.Goal.Id)<=0 ||
                 !LongVendors.Known(picked.Recipe))))
@@ -23303,7 +23356,7 @@ public sealed class CraftThousand : OmniModuleBase
                 QueueLog("pending",reason,job);
             }
         }
-        internal const string BuildTag = "1.0.0-k8";
+        internal const string BuildTag = "1.0.0-k9";
         // One read-only task shares the native request slot and cooldown with
         // Inspect, but never touches the preview, queue, account or cleanup state.
         private sealed class NotebookScan(ulong owner,uint world)
@@ -23667,6 +23720,14 @@ public sealed class CraftThousand : OmniModuleBase
         }
         private long GoalRoom(Settings options,bool planning=false)
         {
+            if (repeat is {Goal.Kind:GoalKind.Count} active)
+            {
+                var target=active.Goal;
+                if (character==0 || active.Owner!=character || options.Job!=target.Job ||
+                    options.Goal!=target.Id || cfg.Job!=target.Job || cfg.Goal!=target.Id ||
+                    account is not { } verified || !verified.Valid(character)) return -1;
+                return GoalBands.SpendingRoom(target,options.GoalCap,verified.Total(target.Id));
+            }
             long remaining=options.GoalCap-GoalSpent;
             return remaining<0 && options.NotebookSelected && !options.Entire && options.Goal==cfg.Goal &&
                 restoreBuy==null && Spent==0 && Outstanding==null &&
@@ -24970,7 +25031,7 @@ public sealed class CraftThousand : OmniModuleBase
             internal int BandPage=0,MaterialPage=0;
             internal static IEnumerable<Target> AllBands() =>
                 Enumerable.Range(8,8).SelectMany(j=>GoalBands.ForJob((uint)j));
-            internal bool HasEveryBand() => Rows.Count==40 && AllBands().All(t=>
+            internal bool HasEveryBand() => Rows.Count==GoalBands.TotalBands && AllBands().All(t=>
                 Rows.TryGetValue(t.Id,out var p) && p.Valid(t));
             internal bool AllComplete => AllRequested && !Expired && !IdentityLost &&
                 VerifiedRows && HasEveryBand();
@@ -26898,16 +26959,17 @@ public sealed class CraftThousand : OmniModuleBase
         {
             if (character==0 || Gateway.Character!=character || Gateway.World==0 || thousandRun.Length==0)
                 return;
-            uint job=0;
+            Target? band=null;
             if (ThousandGoal!=0)
-                for(uint candidate=8;candidate<=15;candidate++)
-                    if (GoalBands.ForJob(candidate).Any(x=>x.Id==ThousandGoal)) { job=candidate; break; }
-            uint goal=job==0?0:ThousandGoal;
-            var progress=goal!=0 && Progresses.TryGetValue(goal,out var seen)?seen:null;
+                for(uint candidate=8;candidate<=15 && band==null;candidate++)
+                    band=GoalBands.ForJob(candidate).FirstOrDefault(t=>t.Id==ThousandGoal);
+            uint job=band?.Job??0,goal=band?.Id??0;
+            // Keep the exact verified count or an unknown hint, never a clipped count.
+            var progress=band!=null && Progresses.TryGetValue(goal,out var seen) && seen.Valid(band)?seen:null;
             var note=new ThousandCheckpoint(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),BuildTag,thousandRun,character,
                 Gateway.World,job,goal,Math.Max(0,ThousandBatches),Math.Max(0,ThousandAttempts),
-                Math.Clamp(ThousandCompleted,0,40),Math.Clamp(progress?.Current??0,0,1000),
-                Math.Clamp(progress?.Max??0,0,1000),Math.Max(0,ThousandPaid),Math.Clamp(Bag.Free,0,140),
+                ThousandCompleted,progress?.Current??0,progress?.Max??0,
+                Math.Max(0,ThousandPaid),Math.Clamp(Bag.Free,0,140),
                 ThousandBagDigest(Bag),"Paused",ThousandClean,Math.Min(Math.Max(0,Cleaned),Math.Max(0,ThousandAttempts)));
             try
             {
@@ -26928,8 +26990,7 @@ public sealed class CraftThousand : OmniModuleBase
                 preparing.Length!=0 || purchaseStart!=null || pending!=null)) return false;
             var owner=Gateway.Character;
             var home=Gateway.World;
-            // Five 1,000-times bands per profession across eight jobs.
-            int maxGoals=40;
+            int maxGoals=GoalBands.TotalBands;
             if (goals<1 || goals>maxGoals || owner==0 || home==0 || Gateway.InTransit || Gateway.Restricted || Gateway.Traveling() ||
                 Active || Executing || ThousandActive || QueueActive || Life.IsStopping || repeat!=null || restoreBuy!=null ||
                 returning!=null || Roadmap!=null || notebookScan!=null || bridge!=null || Cleaning || CleanupUnconfirmed ||
@@ -26964,7 +27025,7 @@ public sealed class CraftThousand : OmniModuleBase
                     return false;
                 if (page.Result.Limit!=options.LongLimit) return false;
                 job=page.All?0:view.Job;
-                if (!page.Speed) return false;
+                if (!page.Speed || goals>(job==0?GoalBands.TotalBands:GoalBands.BandsPerJob)) return false;
                 if (!inventory) foreach (var p in view.Rows) seen.Add(p.Key,p.Value);
             }
             var stable=options.Copy();
@@ -26979,7 +27040,7 @@ public sealed class CraftThousand : OmniModuleBase
             stable.Bound();
             ForgetCounts();ClearRepeatResult();
             ForgetExitCleanup();cleanupRun=0;
-            ThousandGoals=Math.Min(goals,(job==0?8:1)*5);ThousandPaid=ThousandCompleted=ThousandAttempts=ThousandBatches=Cleaned=0;
+            ThousandGoals=goals;ThousandPaid=ThousandCompleted=ThousandAttempts=ThousandBatches=Cleaned=0;
             thousandRun=Guid.NewGuid().ToString("N");
             ThousandGoal=0;ThousandActive=true;ThousandClean=clean;ThousandStockOnly=stockOnly;ThousandInventory=inventory;
             character=owner;expectedWorld=origin=home;
@@ -27259,7 +27320,7 @@ public sealed class CraftThousand : OmniModuleBase
                     if (!acceptedEnds.TryGetValue(t.Id,out int end) || !acceptedCosts.TryGetValue(t.Id,out long consent) ||
                         progress.Current>=end || progress.Current>=progress.Max || blocked.Contains(t.Id))
                         continue;
-                    long room=stockOnly?0:Math.Min(capacity,caps.GoalCap-account.Total(t.Id));
+                    long room=stockOnly?0:Math.Min(capacity,GoalBands.SpendingRoom(t,caps.GoalCap,account.Total(t.Id)));
                     if (room<0) continue;
                     room=Math.Min(room,consent);
                     uint plannedRecipe=KRecipeFor(t.Id,progress.Current);
@@ -27272,7 +27333,7 @@ public sealed class CraftThousand : OmniModuleBase
                         RepeatRules.Choose(t,progress,data,approvedBook,bag,floor,room,size,quick,ForRecipe,probeSpace);
                     if (allowStock)
                         opt=LongPlan.WithStock(opt,()=>RepeatStock(t,progress,data,books[t.Job],bag,floor,size,ForRecipe,probeSpace,preferred:plannedRecipe));
-                    if(opt!=null && KAffordable(t,opt))
+                    if(opt!=null && opt.Recipe.Id==plannedRecipe && KAffordable(t,opt))
                     {
                         candidates.Add(new(t,progress.Max-progress.Current,opt,null,""));
                         if(wholeQuote && executionCrystalUnit>0 && KCrystalPaid<KCrystalLimit)
@@ -27291,7 +27352,7 @@ public sealed class CraftThousand : OmniModuleBase
                 }
                 var sameJob=wholeQuote && lastKJob!=0 ?
                     LongPlan.NextRow(candidates.Where(row=>row.Goal.Job==lastKJob),quick,ThousandGoal):null;
-                var next=sameJob??LongPlan.NextRow(candidates,quick,ThousandGoal);
+                var next=candidates.OrderBy(r=>quotedOrder.GetValueOrDefault(r.Goal.Id,int.MaxValue)).FirstOrDefault();
                 // Finish the active job where feasible. Avoid travelling to the
                 // market on the very first iteration when stock can be used.
                 var fill=refills.OrderBy(x=>x.Target.Id!=ThousandGoal)
@@ -27318,6 +27379,8 @@ public sealed class CraftThousand : OmniModuleBase
                         continue;
                     }
                     if(crystalStatus.Length!=0){Message=crystalStatus;yield break;}
+                    if(targets.All(t=>seen[t.Id].Current>=acceptedEnds[t.Id]))
+                    {Message=KDoneStatus;yield break;}
                     if(budgetShort || capacity<=0 && ThousandPaid>0)
                     {Message="Budget";yield break;}
                     if (bag.Free==floor && (!inventory && onlyGoal==0 || spaceBlocked)) throw new Halt("Space");
@@ -29710,6 +29773,7 @@ public sealed class CraftThousand : OmniModuleBase
             internal LongPlan.Report? Result;
             internal Bag? Snapshot;
             internal Settings? QuotedCaps;
+            internal ThousandEstimate.Summary[] Forecast=[];
             internal ThousandEstimate.Summary[] Estimates=[];
             internal ThousandEstimate.Summary[] Standalone=[];
             internal LongPlan.Row[] Refills=[];
@@ -29734,7 +29798,7 @@ public sealed class CraftThousand : OmniModuleBase
             {
                 Dirty=true;
                 selected=Result=null;
-                Snapshot=null;QuotedCaps=null;Refills=[];Estimates=[];Standalone=[];PlannedTotal=null;MissingCrystals="";
+                Snapshot=null;QuotedCaps=null;Refills=[];Forecast=[];Estimates=[];Standalone=[];PlannedTotal=null;MissingCrystals="";
                 SingleUses=null;
                 RepeatHint="";
                 PurchasedBands.Clear();
@@ -29824,7 +29888,7 @@ public sealed class CraftThousand : OmniModuleBase
             Dictionary<uint,long>? goalRoom=null;
             if (reading.IsCompletedSuccessfully && reading.Result is { } history && history.Valid(view.Owner))
             {
-                goalRoom=targets.ToDictionary(t=>t.Id,t=>options.GoalCap-history.Total(t.Id));
+                goalRoom=targets.ToDictionary(t=>t.Id,t=>GoalBands.SpendingRoom(t,options.GoalCap,history.Total(t.Id)));
                 var billed=targets.Sum(t=>history.Total(t.Id));
                 foreach (var t in targets.Where(t=>t.Kind==GoalKind.Count && history.Total(t.Id)>0))
                     page.PurchasedBands.Add(t.Id);
@@ -29838,15 +29902,35 @@ public sealed class CraftThousand : OmniModuleBase
                         bag.Nq.GetValueOrDefault(l.Item)>=l.Nq && bag.Nq.GetValueOrDefault(l.Item)<=l.Nq+l.Count) &&
                     held.Lines.Any(l=>bag.Nq.GetValueOrDefault(l.Item)>l.Nq))
                     page.PurchasedBands.Add(held.Goal);
-                if (history.Open is { } prior && RepeatRules.Held(prior) && prior.Received(bag) &&
+                long reserved=0;
+                if(history.Open is { } prior && RepeatRules.Held(prior) &&
                     goalRoom.TryGetValue(prior.Goal,out long available) && available>=0)
-                    goalRoom[prior.Goal]=available-prior.Amount;
+                {
+                    // Projection only. No ledger write, no assumption of success.
+                    // A stopped NPC order can have delivered just part of its rows.
+                    if(prior.Source=="Vendor")
+                    {
+                        bool consistent=prior.World==view.World && !string.IsNullOrWhiteSpace(prior.Operation);
+                        foreach(var line in prior.Lines)
+                        {
+                            long gain=(long)bag.Nq.GetValueOrDefault(line.Item)-line.Nq;
+                            if(gain<0 || gain>line.Count || bag.Hq.GetValueOrDefault(line.Item)!=line.Hq)
+                            {consistent=false;break;}
+                            reserved=checked(reserved+gain*(line.Ceiling/line.Count));
+                        }
+                        if(!consistent)reserved=prior.Amount;
+                    }
+                    else if(prior.Received(bag))reserved=prior.Amount;
+                    goalRoom[prior.Goal]=Math.Max(0L,available-reserved);
+                }
                 if (history.Open!=null || history.ReturnWorld!=0)
-                    page.RepeatHint="还有待核对的订单或返程。已到货的材料会先计入试算，开始时重新核账。";
+                    page.RepeatHint=reserved>0
+                        ?$"旧单预留 {reserved:N0} 金币，已从单项额度中扣除。开工前会核对回执，未确认时不会重买。"
+                        :"还有待核对的订单或返程。开工前会核对回执，未确认时不会重买。";
                 else if (billed>0)
                     page.RepeatHint=$"本页成就累计已花 {billed:N0} 金币。每项按剩余预算试算，优先用库存。";
             }
-            else page.RepeatHint="暂时无法读取本角色的账单，试算未扣历史费用。开始时会重新核账。";
+            else page.RepeatHint="暂时无法读取本角色的账单。本次不批准新采购，请重新试算。";
             var data=new Inputs{Route=Route.Field,Local=view.World,Vendors=options.Vendors,ReadMarks=true};
             var books=jobs.ToDictionary(j=>j,j=>new Catalogue());
             int chunk=0;
@@ -29881,11 +29965,19 @@ public sealed class CraftThousand : OmniModuleBase
             page.Refills=offers.Rows;
             page.Snapshot=bag;
             page.QuotedCaps=options.Copy();
-            page.Estimates=ThousandEstimate.Allocate(feasibleRows,bag,page.Refills,page.CrystalUnit>0);
-            page.Standalone=feasibleRows.Select(r=>ThousandEstimate.Allocate([r],bag,page.Refills,page.CrystalUnit>0)[0]).ToArray();
-            page.PlannedTotal=ThousandEstimate.Total(page.Estimates.Where((_,i)=>feasibleRows[i].Pick is {Count:>0}));
-            page.MissingCrystals=string.Join("　",page.Estimates.Where((_,i)=>feasibleRows[i].Pick is {Count:>0})
-                .SelectMany(x=>x.Lines).Where(x=>x.Item is >=2 and <=19 && x.Missing>0)
+            // Quote all known needs separately from the affordable, in-stock dispatch.
+            // Rows blocked by missing crystals still have a visible NPC projection.
+            page.Forecast=ThousandEstimate.Allocate(feasibleRows,bag,page.Refills);
+            long orderFunds=options.SessionCap==0 || options.BatchCap==0 || options.GoalCap==0 ||
+                goalRoom==null || !options.Vendors ? 0L :
+                Math.Min(bag.Gil,options.SessionCap);
+            page.Estimates=ThousandEstimate.Allocate(feasibleRows,bag,page.Refills,order:true,
+                available:orderFunds,batchLimit:options.BatchCap,room:goalRoom);
+            page.Standalone=feasibleRows.Select(r=>ThousandEstimate.Allocate([r],bag,page.Refills,
+                order:true,available:Math.Min(orderFunds,options.SessionCap),batchLimit:options.BatchCap,room:goalRoom)[0]).ToArray();
+            page.PlannedTotal=ThousandEstimate.Total(page.Estimates.Where(x=>x.BatchCount>0));
+            page.MissingCrystals=string.Join("　",page.Forecast.SelectMany(x=>x.Lines)
+                .Where(x=>x.Item is >=2 and <=19 && x.Missing>0)
                 .GroupBy(x=>x.Item).OrderBy(x=>x.Key).Select(g=>$"{g.First().Name} ×{g.Sum(x=>x.Missing):N0}"));
             page.Result=report;
             foreach(var q in page.Estimates)
@@ -39171,6 +39263,46 @@ public sealed class CraftThousand : OmniModuleBase
 
     private static string KTitle(uint id)=>id switch
     {
+        137u=>"木工爱好者",
+        138u=>"木工初学者",
+        139u=>"木工实习生",
+        140u=>"木工熟练工",
+        141u=>"木工手艺人",
+        143u=>"锻冶爱好者",
+        144u=>"锻冶初学者",
+        145u=>"锻冶实习生",
+        146u=>"锻冶熟练工",
+        147u=>"锻冶手艺人",
+        149u=>"铸甲爱好者",
+        150u=>"铸甲初学者",
+        151u=>"铸甲实习生",
+        152u=>"铸甲熟练工",
+        153u=>"铸甲手艺人",
+        155u=>"雕金爱好者",
+        156u=>"雕金初学者",
+        157u=>"雕金实习生",
+        158u=>"雕金熟练工",
+        159u=>"雕金手艺人",
+        161u=>"制革爱好者",
+        162u=>"制革初学者",
+        163u=>"制革实习生",
+        164u=>"制革熟练工",
+        165u=>"制革手艺人",
+        167u=>"裁缝爱好者",
+        168u=>"裁缝初学者",
+        169u=>"裁缝实习生",
+        170u=>"裁缝熟练工",
+        171u=>"裁缝手艺人",
+        173u=>"炼金爱好者",
+        174u=>"炼金初学者",
+        175u=>"炼金实习生",
+        176u=>"炼金熟练工",
+        177u=>"炼金手艺人",
+        179u=>"烹调爱好者",
+        180u=>"烹调初学者",
+        181u=>"烹调实习生",
+        182u=>"烹调熟练工",
+        183u=>"烹调手艺人",
         1301u=>"木工继任者",
         1848u=>"木工资深者",
         2280u=>"木工觉悟者",
@@ -39222,6 +39354,7 @@ public sealed class CraftThousand : OmniModuleBase
         internal sealed record Summary(uint Goal,int Left,int Covered,int BatchCount,long? BatchGil,
             long? BatchSeconds,long? Gil,long? Seconds,string Note)
         {
+            internal int Position {get;init;}
             internal string RefillName {get;init;}="";
             internal uint FirstRecipe {get;init;}
             internal uint BaseRecipe {get;init;}
@@ -39235,25 +39368,29 @@ public sealed class CraftThousand : OmniModuleBase
         // Take a fresh view per selection. Reserve inventory in itinerary order, never
         // mutating the snapshot or crediting later rows with hypothetical outputs.
         internal static Summary[] Allocate(IEnumerable<LongPlan.Row> rows,Bag stock,
-            LongPlan.Row[]? refill=null,bool replenish=false)
+            LongPlan.Row[]? refill=null,bool replenish=false,
+            bool order=false,long available=0,long batchLimit=0,IReadOnlyDictionary<uint,long>? room=null)
         {
+            if (order && (replenish || available<0 || batchLimit<0)) throw new ArgumentOutOfRangeException();
             var remaining=new Dictionary<uint,long>();
             var quotes=(refill??[]).GroupBy(x=>x.Goal.Id).Where(g=>g.Count()==1)
                 .ToDictionary(g=>g.Key,g=>g.First());
             var input=rows.ToArray();
             var result=new Summary[input.Length];
             var pending=Enumerable.Range(0,input.Length).ToList();
+            uint lastJob=0;
             var duplicate=input.GroupBy(r=>r.Goal.Id).Where(g=>g.Count()>1).Select(g=>g.Key).ToHashSet();
             while (pending.Count>0)
             {
-                var selected=LongPlan.NextRow(pending.Select(i=>input[i]),true);
+                var selected=(lastJob==0?null:LongPlan.NextRow(pending.Select(i=>input[i]).Where(r=>r.Goal.Job==lastJob),true))
+                    ??LongPlan.NextRow(pending.Select(i=>input[i]),true);
                 int index=selected==null?pending[0]:pending.First(i=>ReferenceEquals(input[i],selected));
                 pending.Remove(index);
                 var row=input[index];
                 var target=row.Goal;
                 int left=row.Left;
-                Summary Empty(string reason)=>new(target.Id,Math.Clamp(left,0,1000),0,0,null,null,null,null,reason);
-                if (duplicate.Contains(target.Id) || left<0 || left>1000 || !GoalBands.ForJob(target.Job).Any(t=>GoalBands.Matches(t,target)))
+                Summary Empty(string reason)=>new(target.Id,order?0:Math.Clamp(left,0,GoalBands.MaxBandTotal),0,0,null,null,null,null,reason);
+                if (duplicate.Contains(target.Id) || left<0 || left>target.Total || !GoalBands.ForJob(target.Job).Any(t=>GoalBands.Matches(t,target)))
                 { result[index]=Empty("请重新读取成就进度");continue; }
                 if (left==0)
                 { result[index]=new(target.Id,0,0,0,0,0,0,0,"已完成");continue; }
@@ -39295,6 +39432,66 @@ public sealed class CraftThousand : OmniModuleBase
                     if (held==left) tail=next!;
                     var first=prefix>0?next!:tail;
                     int batch=next==null?0:Math.Min(next.Count,held>0?held:Math.Min(first.Count,left));
+                    // Only executable quotes reserve stock. No synthetic crystal balance,
+                    // unverified vendor or later output may fund a paid order.
+                    if (order)
+                    {
+                        if (next==null)
+                        { result[index]=Empty(reason.Length>0?reason:"暂时缺少装备、解锁或材料");continue; }
+                        long goalCash=Math.Max(0,room?.GetValueOrDefault(target.Id,0L)??0L);
+                        long cash=Math.Min(goalCash,available);
+                        // Both phases consume the same stock snapshot. A fallback from
+                        // the price-only report may not spend an unpriced free prefix.
+                        int Fit(LongPlan.Option o,int count,long allowance,LongPlan.Option? prior=null,int used=0)
+                        {
+                            bool Enough(int n)
+                            {
+                                long cost=0,lastCost=0;
+                                foreach(var material in o.Needs)
+                                {
+                                    long before=Have(material.Item);
+                                    if (prior!=null && used>0)
+                                    {
+                                        var line=prior.Needs.FirstOrDefault(x=>x.Item==material.Item);
+                                        if(line!=null)before=Math.Max(0,before-(long)(line.Needed/prior.Count)*used);
+                                    }
+                                    long deficit=Math.Max(0,(long)n*(material.Needed/o.Count)-before);
+                                    if(deficit==0)continue;
+                                    if(material.Item<=19 || material.Unit<=0)return false;
+                                    cost=checked(cost+deficit*material.Unit);
+                                    // With fixed recipes the last craft is the most expensive
+                                    // after stock runs out. It must fit even in a batch of one.
+                                    lastCost=checked(lastCost+Math.Min(deficit,material.Needed/o.Count)*material.Unit);
+                                    if(cost>allowance || lastCost>batchLimit)return false;
+                                }
+                                return true;
+                            }
+                            int low=0,high=count;
+                            while(low<high)
+                            {
+                                int middle=low+(high-low+1)/2;
+                                if(Enough(middle))low=middle;else high=middle-1;
+                            }
+                            return low;
+                        }
+                        // A job may have lost access to its first free recipe when
+                        // another job reserved those materials. Never buy a substitute
+                        // for an unconfirmed recipe.
+                        if (prefix==0 && tail.Recipe.Id!=next.Recipe.Id && held==0)
+                        {result[index]=Empty("同一份库存已留给其他档，可单独试算");continue;}
+                        int fit=Fit(tail,left-prefix,cash,prefix>0?next:null,prefix);
+                        left=prefix+fit;
+                        if(left==0)
+                        {result[index]=Empty("当前背包、晶体或剩余额度不足，可单独试算");continue;}
+                        if(fit==0) {tail=first;prefix=0;switchRecipe=false;}
+                        else if(prefix==0)first=tail;
+                        // The first batch also respects the player's per-batch cap.
+                        int approved=Fit(first,Math.Min(next.Count,prefix>0?prefix:left),Math.Min(cash,batchLimit));
+                        if(approved==0)
+                        {result[index]=Empty("首批材料不足或超出每批预算");continue;}
+                        batch=approved;
+                        if(left<row.Left)notes.Add($"本次可做 {left:N0} 次，另有 {row.Left-left:N0} 次待补");
+                    }
                     long? batchGil=batch==0?null:0;
                     long? batchTime=batch==0?null:Time(first,batch);
                     long? gil=0;
@@ -39329,10 +39526,19 @@ public sealed class CraftThousand : OmniModuleBase
                     }
                     if (prefix>0) Use(next!,prefix,true);
                     Use(tail,left-prefix,prefix==0);
+                    if(order)
+                    {
+                        if (gil is not >=0 || gil>available || batchGil is not >=0 || batchGil>batchLimit ||
+                            batchGil>gil || lines.Any(x=>x.Missing!=0))
+                        { result[index]=Empty("本次用料未核实，请重新试算");continue; }
+                        available-=gil.Value;
+                    }
+                    lastJob=target.Job;
                     foreach (var (id,count) in balances) remaining[id]=count;
                     result[index]=new(target.Id,left,covered,batch,batchGil,batchTime,gil,
                         gil.HasValue?seconds:null,string.Join("。",notes))
                     {
+                        Position=input.Length-pending.Count,
                         RefillName=next==null || switchRecipe && prefix>0?tail.Name:"",
                         FirstRecipe=first.Recipe.Id,BaseRecipe=tail.Recipe.Id,Prefix=prefix,FirstName=first.Name,
                         Lines=lines.ToArray()
@@ -39414,13 +39620,13 @@ public sealed class CraftThousand : OmniModuleBase
         internal string KScope=>ThousandGoal!=0?KTitle(ThousandGoal):"";
         internal int KBatchSize=>repeat?.Choice?.Count??0;
         internal int KBatchDone=>Math.Max(repeat?.Attempts??0,displayed);
-        internal int KConfirmed=>Math.Clamp(repeat?.Seen?.Current??(int)initialK,0,1000);
+        internal int KTargetTotal=>repeat?.Goal.Total??(KDisplayGoals.TryGetValue(ThousandGoal,out var goal)?goal.Total:0);
+        internal int KConfirmed=>Math.Clamp(repeat?.Seen?.Current??(int)initialK,0,KTargetTotal);
         internal long KSpent=>ThousandPaid+(repeat==null || billedGoal!=0?0:Math.Max(0,Spent));
         internal bool KReport=>receiptOwner!=0 && receiptOwner==Gateway.Character;
         private bool KPreviewCore(Settings options,uint job,int crystalUnit,bool crossCrystal)
         {
-            if (job!=0 && job is <8 or >15 || !KCanInspect ||
-                crystalUnit is <0 or >9999 || crystalUnit!=0 && job!=0 || crossCrystal && crystalUnit==0)return false;
+            if (job!=0 && job is <8 or >15 || !KCanInspect || crystalUnit!=0 || crossCrystal)return false;
             quotedCrystalUnit=crystalUnit;quotedCrystalCross=crossCrystal;
             var local=options.Copy();
             local.Job=job==0?8u:job;
@@ -39443,7 +39649,7 @@ public sealed class CraftThousand : OmniModuleBase
             if (!KCanInspect || Counts is not {Status:"LongReady",VerifiedRows:true,Expired:false,
                 IdentityLost:false,Long:{Dirty:false,Rebuild:false,Related:false,Result:{ } plan,Snapshot:not null} page} view ||
                 !CheckCountIdentity() || page.All!=(job==0) || job!=0 && job!=view.Job || page.Estimates.Length!=plan.Rows.Length ||
-                page.Standalone.Length!=plan.Rows.Length || plan.Rows.Length==0 || plan.Rows.Length!=view.Rows.Count || options.LongLimit!=plan.Limit ||
+                page.Standalone.Length!=plan.Rows.Length || page.Forecast.Length!=plan.Rows.Length || plan.Rows.Length==0 || plan.Rows.Length!=view.Rows.Count || options.LongLimit!=plan.Limit ||
                 page.QuotedCaps is not { } caps || !SameCaps(options,caps) ||
                 caps.Vendors!=options.Vendors || caps.RemoteShop!=options.RemoteShop) return false;
             return true;
@@ -39466,19 +39672,26 @@ public sealed class CraftThousand : OmniModuleBase
             }
             catch(Exception) {ProviderIssue="Busy";return false;}
             var page=Counts!.Long!;
-            if(whole && (job!=0 || requested!=0 || oneBatch) || page.CrystalUnit>0 && !whole)return false;
+            if (page.CrystalUnit!=0 || page.CrossCrystal || whole!=(job==0 && requested==0 && !oneBatch))return false;
+            try
+            {
+                if(page.Snapshot==null || !SurveyStable(page.Snapshot,SurveyBag()))
+                {page.Expire();ProviderIssue="RouteStale";return false;}
+            }
+            catch(Halt) {page.Expire();ProviderIssue="RouteStale";return false;}
             bool inventoryOnly=options.SessionCap==0 || options.BatchCap==0 || options.GoalCap==0;
             var costs=new Dictionary<uint,long>();
             var ends=new Dictionary<uint,int>();
             var all=page.Result!.Rows;
             if (oneBatch && requested==0)
             {
-                if(page.Result.Next is not { } head)return false;
-                requested=head.Goal.Id;
+                var head=page.Estimates.Where(x=>x.BatchCount>0).OrderBy(x=>x.Position).FirstOrDefault();
+                if(head==null)return false;
+                requested=head.Goal;
             }
-            // Locked professions have no quote rows. A partial run must not close all 40.
+            // Locked professions have no quote rows. An incomplete order cannot settle all 80 bands.
             int unrouted=requested==0 && job==0 && !oneBatch
-                ? Enumerable.Range(8,8).Count(j=>!page.Levels.TryGetValue((uint)j,out var level) || level<=0)*5 : 0;
+                ? Enumerable.Range(8,8).Count(j=>!page.Levels.TryGetValue((uint)j,out var level) || level<=0)*GoalBands.BandsPerJob : 0;
             var schedule=requested==0?page.Estimates:page.Standalone;
             var sizes=new Dictionary<uint,int>();
             for(int i=0;i<all.Length;i++)
@@ -39487,68 +39700,53 @@ public sealed class CraftThousand : OmniModuleBase
                 var t=row.Goal;
                 if (requested!=0 && t.Id!=requested) continue;
                 if (row.Left<=0) continue;
-                if (row.Pick is not {Count:>0} pick) { unrouted++;continue; }
-                if (!IsThousand(t) || !Counts.Rows.TryGetValue(t.Id,out var p) || !p.Valid(t) ||
-                    p.Current+row.Left!=1000 || job!=0 && t.Job!=job || pick.Count>row.Left) return false;
-                if (pick.FirstManual && pick.Method!=LongPlan.Mode.Simple) return false;
+                var bill=schedule[i];
+                if (bill.Goal!=t.Id || !IsThousand(t) || !Counts.Rows.TryGetValue(t.Id,out var p) || !p.Valid(t) ||
+                    p.Current+row.Left!=t.Total || job!=0 && t.Job!=job)return false;
+                if (row.Pick is not {Count:>0} pick || bill.BatchCount==0)
+                {unrouted++;continue;}
+                if(bill.Left<=0 || bill.Left>row.Left || pick.Count>row.Left ||
+                    bill.BatchCount<1 || bill.BatchCount>pick.Count || bill.BatchCount>bill.Left ||
+                    bill.Prefix<0 || bill.Prefix>bill.Left || bill.FirstRecipe==0 || bill.BaseRecipe==0 ||
+                    bill.FirstRecipe!=pick.Recipe.Id || bill.Position<=0 ||
+                    bill.Gil is not >=0 || bill.BatchGil is not >=0 || bill.BatchGil>bill.Gil ||
+                    bill.BatchGil>options.BatchCap || bill.Lines.Length==0 ||
+                    bill.Lines.Any(x=>x.Missing!=0 || x.Buy<0 || x.Held<0 || x.Held+x.Buy!=x.Needed ||
+                        x.Gil is not >=0 || x.Buy==0 && x.Gil!=0 ||
+                        x.Buy>0 && (x.Item<=19 || !LongVendors.Listings.TryGetValue(x.Item,out var sale) ||
+                            sale.Gil<=0 || checked(x.Buy*sale.Gil)!=x.Gil)) ||
+                    bill.Lines.Sum(x=>x.Gil)!=bill.Gil ||
+                    pick.FirstManual && pick.Method!=LongPlan.Mode.Simple)return false;
                 try { KUseProvider(ActualMode(pick)); }
                 catch (Halt issue) { ProviderIssue=issue.Message;return false; }
-                var bill=schedule[i];
-                if (bill.Goal!=t.Id || bill.Left!=row.Left) return false;
-                // An incomplete quote can fund only the displayed batch. Never
-                // expand a stock-only selection to an unquoted paid recipe.
-                // Later rows can lack crystals after shared reservations. Retain
-                // their quoted total but always recheck stock before buying.
-                if (bill.BatchCount<=0 || bill.BatchCount>pick.Count ||
-                    (bill.BatchGil is not >=0 && (requested!=0 || bill.Gil is not >=0))) return false;
-                long amount=oneBatch?bill.BatchGil??-1:bill.Gil??bill.BatchGil??-1;
+                int units=oneBatch?bill.BatchCount:bill.Left;
+                long amount=oneBatch?bill.BatchGil.Value:bill.Gil.Value;
+                if(amount>999999999 || inventoryOnly && amount>0 || !options.Vendors && amount>0)return false;
+                if(units<row.Left)unrouted++;
                 sizes.Add(t.Id,bill.BatchCount);
-                if (amount<0 || amount>999999999 || inventoryOnly && (amount>0 || bill.BatchGil is >0)) return false;
                 costs.Add(t.Id,amount);
-                ends.Add(t.Id,oneBatch || bill.Gil==null?Math.Min(t.Total,p.Current+bill.BatchCount):t.Total);
+                ends.Add(t.Id,checked(p.Current+units));
             }
             if (costs.Count==0 || requested!=0 && costs.Count!=1) return false;
-            firstLimits=sizes;acceptedCosts=costs;acceptedEnds=ends;stopAtBatch=oneBatch;
+            long total=costs.Values.Sum();
+            if(total>999999999 || total>page.Snapshot.Gil || total>options.SessionCap ||
+                !oneBatch && requested==0 && page.PlannedTotal?.Gil!=total)return false;
             KEndSupply();
-            var approved=options;
+            var approved=options.Copy();
+            approved.SessionCap=checked((int)total);
+            wholeQuote=whole;
             long approvedCrystals=0;
-            if(inventoryOnly && !whole)
+            for(int i=0;i<all.Length;i++)
             {
-                // Never grant spending room to a free first batch or stock-only selection.
-                approved=options.Copy();
-                approved.SessionCap=0;
+                uint id=all[i].Goal.Id;
+                if(!costs.ContainsKey(id))continue;
+                var entry=schedule[i];
+                quotedOrder[id]=entry.Position;
+                crystalPaths[id]=new(entry.FirstRecipe,Counts.Rows[id].Current+entry.Prefix,entry.BaseRecipe);
+                shopRemaining[id]=entry.Lines.Where(x=>x.Buy>0)
+                    .GroupBy(x=>x.Item).ToDictionary(g=>g.Key,g=>g.Sum(x=>x.Buy));
             }
-            if(whole)
-            {
-                long shops=costs.Values.Sum();
-                long extra=KExtra(page);
-                if(shops+extra>999999999 || inventoryOnly && shops+extra>0 ||
-                    page.PlannedTotal?.Gil!=shops)
-                {firstLimits.Clear();acceptedCosts=null;acceptedEnds=null;return false;}
-                // Only the explicit whole-list action authorizes this shown limit.
-                // Nothing is written to the player's ordinary session setting.
-                approved=options.Copy();
-                approved.SessionCap=checked((int)(shops+extra));
-                wholeQuote=true;
-                executionCrystalUnit=page.CrystalUnit;executionCrystalCross=page.CrossCrystal;
-                approvedCrystals=extra;
-                crystalRemaining=KNeeds(page);
-                foreach(var target in costs.Keys)
-                {
-                    var chosen=Array.FindIndex(all,z=>z.Goal.Id==target);
-                    long rate=all[chosen].Pick?.Unit??0;
-                    if(all[chosen].Pick?.Spend==0 && page.Refills.Length==all.Length &&
-                        page.Refills[chosen].Goal.Id==target)rate=page.Refills[chosen].Pick?.Unit??rate;
-                    materialRate[target]=rate;
-                    var allocation=schedule[chosen];
-                    if(executionCrystalUnit>0 && allocation.Gil.HasValue &&
-                        allocation.FirstRecipe!=0 && allocation.BaseRecipe!=0)
-                        crystalPaths[target]=new(allocation.FirstRecipe,
-                            Counts.Rows[target].Current+allocation.Prefix,allocation.BaseRecipe);
-                    crystalUse[target]=schedule[chosen].Lines.Where(x=>x.Item is >=8 and <=13)
-                        .GroupBy(x=>x.Item).ToDictionary(g=>g.Key,g=>checked((int)g.Sum(x=>x.Needed)));
-                }
-            }
+            firstLimits=sizes;acceptedCosts=costs;acceptedEnds=ends;stopAtBatch=oneBatch;
             bool started=BeginThousand(approved,costs.Count,clean,full:false);
             if (!started) { KEndSupply();firstLimits.Clear();acceptedCosts=null;acceptedEnds=null;stopAtBatch=false;return false; }
             // Only an admitted order replaces the displayed budget and the last crystal receipt.
@@ -39712,7 +39910,7 @@ public sealed class CraftThousand : OmniModuleBase
     }
 
     internal static bool IsThousand(Target t)=>t.Kind==GoalKind.Count && t.Job is >=8 and <=15 &&
-        t.Total==1000 && GoalBands.ForJob(t.Job).Any(x=>x.Id==t.Id && t.LevelMin==x.LevelMin && t.LevelMax==x.LevelMax);
+        GoalBands.ForJob(t.Job).Any(x=>GoalBands.Matches(x,t));
 
     // Only the display reads this clock. No inventory estimate ever settles a purchase,
     // awards an achievement or permits disposal.
@@ -40000,7 +40198,8 @@ public sealed class CraftThousand : OmniModuleBase
         internal long KAuthorized {get;private set;}
         private Dictionary<uint,int> crystalRemaining=new();
         private readonly Dictionary<uint,int> crystalMisses=new();
-        private readonly Dictionary<uint,long> materialRate=new();
+        private readonly Dictionary<uint,int> quotedOrder=new();
+        private readonly Dictionary<uint,Dictionary<uint,long>> shopRemaining=new();
         // Reproduce the quoted split when two jobs can consume the same stock.
         // Each phase still passes normal live recipe, bag and price validation.
         private sealed record KPath(uint First,int Until,uint Main);
@@ -40020,6 +40219,9 @@ public sealed class CraftThousand : OmniModuleBase
         }
         private void KRecordUse(RepeatOrder order)
         {
+            if(order.Choice is { } approvedShop && shopRemaining.TryGetValue(order.Goal.Id,out var limits))
+                foreach(var used in approvedShop.Needs.Where(x=>x.Buy>0))
+                    limits[used.Item]=Math.Max(0,limits.GetValueOrDefault(used.Item)-used.Buy);
             if(!crystalUse.TryGetValue(order.Goal.Id,out var held))return;
             if(order.Seen?.Current>=order.Goal.Total){crystalUse.Remove(order.Goal.Id);return;}
             if(order.Choice is not {Count:>0} option)return;
@@ -40052,13 +40254,22 @@ public sealed class CraftThousand : OmniModuleBase
             checked(KNeeds(page).Values.Sum(v=>(long)v)*page.CrystalUnit):0;
         private void KEndSupply()
         {
-            crystalUse.Clear();crystalRemaining.Clear();crystalMisses.Clear();materialRate.Clear();crystalPaths.Clear();
+            crystalUse.Clear();crystalRemaining.Clear();crystalMisses.Clear();quotedOrder.Clear();shopRemaining.Clear();crystalPaths.Clear();
             executionCrystalUnit=0;executionCrystalCross=false;wholeQuote=false;KCrystalItem=0;KCrystalCount=0;crystalRetries=crystalWaits=0;
         }
         private bool KAffordable(Target t,LongPlan.Option option)
         {
-            if(!wholeQuote || option.Spend==0 || !materialRate.TryGetValue(t.Id,out var rate))return true;
-            return rate>0 && option.Spend<=rate*option.Count;
+            if(!shopRemaining.TryGetValue(t.Id,out var limits))return false;
+            long sum=0;
+            foreach(var line in option.Needs)
+            {
+                if(line.Buy==0)continue;
+                if(line.Item<=19 || line.Buy<0 || line.Buy>limits.GetValueOrDefault(line.Item) ||
+                    !LongVendors.Listings.TryGetValue(line.Item,out var sale) || line.Unit!=sale.Gil || line.Unit<=0)
+                    return false;
+                sum=checked(sum+line.Buy*line.Unit);
+            }
+            return sum==option.Spend;
         }
         private sealed record KFill(Target Target,Progress Seen,uint Item,int Rate,int Need);
         // A permission to refill attaches to the actual recipe and remaining
@@ -41159,8 +41370,8 @@ public sealed class CraftThousand : OmniModuleBase
             ["J13"]="裁衣匠",
             ["J14"]="炼金术士",
             ["J15"]="烹调师",
-            ["Title"]="巧匠千次制作",
-            ["Description"]="核对 8 个生产职业的 51–100 级制作成就，共 40 档，每档 1,000 次。可按职业、按档或整单分批制作。",
+            ["Title"]="生产职业流光系列肝武及若干成就自动",
+            ["Description"]="八个生产职业 1–100 级共 80 档制作次数成就。先看商店采购明细与总价，再按档、职业或整单制作。碎晶、水晶和非店售材料自备。",
             ["RouteStale"]="背包、余额或配方状态已变，请重新读取。",
             ["WaitingSpace"]="请腾出背包空位，最多等 30 分钟。\n新增空位后自动重算并继续。",
             ["ArtisanBusy"]="检测到其他制作插件或残留状态。请先关闭冲突的制作插件，再重新试算。",
@@ -41188,8 +41399,8 @@ public sealed class CraftThousand : OmniModuleBase
             ["LongReady"]="已核对本次读数",
             ["LongNoJob"]="所选生产职业尚未解锁，请先完成对应职业的入门任务。",
             ["LongLimit"]="每批制作次数上限",
-            ["CountAllReading"]="已读取 {0} / 40 档，停止后保留本次已读进度。",
-            ["CountAllReady"]="已读取 40 / 40 档，其中 {0} 档达标，合计还差 {1:N0} 次。",
+            ["CountAllReading"]="已读取 {0} / 80 档，停止后保留本次已读进度。",
+            ["CountAllReady"]="已读取 80 / 80 档，其中 {0} 档达标，合计还差 {1:N0} 次。",
             ["SurveyBagUnavailable"]="背包信息暂不可用，恢复后可重新试算。",
             ["CountMismatch"]="成就编号、职业、等级段或目标值未能匹配，已停止试算。请重新选择。",
             ["CountComplete"]="游戏回读显示本档已经达标。",
@@ -41285,7 +41496,7 @@ public sealed class CraftThousand : OmniModuleBase
             }
         }
         activation.AddAsync(CloseAndFlush);
-        s.AttachArtisan(key=>DalamudServices.ChatGUI.Print($"[巧匠千次制作] {L(key)}"));
+        s.AttachArtisan(key=>DalamudServices.ChatGUI.Print($"[生产职业流光系列肝武及若干成就自动] {L(key)}"));
         attached=true;
         void PollCraftState(global::Dalamud.Plugin.Services.IFramework _) { if (!activation.IsStopping) s.PollCraftState(); }
         DalamudServices.Framework.Update+=PollCraftState;
@@ -41663,8 +41874,9 @@ public sealed class CraftThousand : OmniModuleBase
     private bool hideDone=true,placeSettings,showDeficit;
     private uint expandedGoal;
     private uint scope=8,selection;
-    private bool cleanRun,showTracker=true,crystalShop,crystalCross=true;
-    private int crystalCeiling=100;
+    private bool cleanRun,showTracker=true,showPurchases;
+    private int billPage;
+    private uint billKey;
     private string notice="";
     private string orderLabel="",controlNote="";
     private static readonly Dictionary<uint,Target> KDisplayGoals=Enumerable.Range(8,8)
@@ -41674,14 +41886,13 @@ public sealed class CraftThousand : OmniModuleBase
     private void ResetView()
     {
         tab=0;scope=config.Job is >=8 and <=15?config.Job:8;
-        crystalShop=false;crystalCross=true;crystalCeiling=100;
+        showPurchases=false;billPage=0;billKey=0;
         selection=expandedGoal=0;hideDone=true;placeSettings=showDeficit=false;cleanRun=siteWorldOpen=false;notice=orderLabel=controlNote="";showTracker=config.ShowTimer;
     }
     private string L(string key)
     {
         switch(key)
         {
-            case "CrystalEach":return "每颗上限（含税）";
             case "InnRequired":return "尚未进入客房，请检查旅馆路线或调整制作地点。";
             case "ReturnPending":return "上次跨服尚未结束，请核对订单后重新试算。";
             case "RemoteUnavailable":return "商店采购暂不可用，请检查 Omni 商店和 GatherBuddyReborn。";
@@ -41798,10 +42009,9 @@ public sealed class CraftThousand : OmniModuleBase
     {
         // A failed replacement quote must not leave the former crystal order launchable.
         if(!s.Active && !s.Executing && !s.ThousandActive && s.Counts is {Status:"LongReady"})s.ForgetCounts();
-        bool supply=job==0 && crystalShop;
         if (s.ArtisanPending) { notice=L("ArtisanRestore"); return false; }
-        if (resetPending || !s.KPreview(config,job,supply?crystalCeiling:0,supply && crystalCross)) {notice=s.ProviderIssue is "KActor" or "KSettling" or "KOldBell" or "KMarketRelease"?L(s.ProviderIssue):"请在角色空闲时重新试算。";return false;}
-        cleanRun=showDeficit=false;scope=job;selection=expandedGoal=0;tab=0;notice=orderLabel=controlNote="";
+        if (resetPending || !s.KPreview(config,job)) {notice=s.ProviderIssue is "KActor" or "KSettling" or "KOldBell" or "KMarketRelease"?L(s.ProviderIssue):"请在角色空闲时重新试算。";return false;}
+        cleanRun=showDeficit=showPurchases=false;billPage=0;scope=job;selection=expandedGoal=0;tab=0;notice=orderLabel=controlNote="";
         return true;
     }
     private bool LaunchK(Runner s,uint id,bool clean,bool once,bool whole=false)
@@ -41814,7 +42024,7 @@ public sealed class CraftThousand : OmniModuleBase
             return false;
         }
         orderLabel=(id>0?KTitle(id):scope==0?"全职业":L("J"+scope))+(once?" · 首批":"");
-        notice=controlNote="";cleanRun=crystalShop=false;tab=0;selection=0;showTracker=config.ShowTimer;
+        notice=controlNote="";cleanRun=showPurchases=false;tab=0;selection=0;showTracker=config.ShowTimer;
         return true;
     }
     private static bool RequestContinue(Runner s)=>s.BatchTicket!=Guid.Empty && s.ContinueBatch(s.BatchTicket);
@@ -41890,7 +42100,7 @@ public sealed class CraftThousand : OmniModuleBase
             float screen=ImGui.GetIO().DisplaySize.X;
             float tracker=screen>0?Math.Min(26f*Em,Math.Max(12f*Em,screen-1.6f*Em)):26f*Em;
             ImGui.SetNextWindowSize(new Vector2(tracker,0),ImGuiCond.Always);
-            bool visible=ImGui.Begin("巧匠千次制作###Omni_CraftThousand_Tracker",ref showTracker,
+            bool visible=ImGui.Begin("生产职业流光系列肝武及若干成就自动###Omni_CraftThousand_Tracker",ref showTracker,
                 ImGuiWindowFlags.AlwaysAutoResize|ImGuiWindowFlags.NoSavedSettings);
             try
             {
@@ -42020,15 +42230,17 @@ public sealed class CraftThousand : OmniModuleBase
         if(n>0)
         {
             CurrentWork(s,done,n,hud);
-            Text($"本批实时 {done:N0} / {n:N0} 次　·　余 {n-done:N0} 次");
+            Text($"本批实时 {done:N0} / {n:N0} 次");
+            string batchLeft=$"余 {n-done:N0} 次";NextTo(batchLeft,0);Text(batchLeft);
             Meter(done,n,hud);
-            Text($"本档成就已确认 {s.KConfirmed:N0} / 1,000 次");
+            Text($"本档成就已确认 {s.KConfirmed:N0} / {s.KTargetTotal:N0} 次");
             ImGui.Spacing();
         }
         if(s.Scheduled>0)
         {
             int shown=s.TotalShown;
-            Text($"本单实时 {shown:N0} / {s.Scheduled:N0} 次　·　余 {s.Scheduled-shown:N0} 次");
+            Text($"本单实时 {shown:N0} / {s.Scheduled:N0} 次");
+            string orderLeft=$"余 {s.Scheduled-shown:N0} 次";NextTo(orderLeft,0);Text(orderLeft);
             Meter(shown,s.Scheduled,hud);
             Text($"本单已结算 {s.ThousandAttempts:N0} 次　·　{s.ThousandBatches:N0} 批");
             if(shown>s.ThousandAttempts)Text("本批尚未结算，最终次数以成就读数为准。");
@@ -42077,8 +42289,8 @@ public sealed class CraftThousand : OmniModuleBase
             changed|=Field("CapAll",config.SessionCap,0,999999999,n=>config.SessionCap=n);
             changed|=Field("GoalCap",config.GoalCap,0,999999999,n=>config.GoalCap=n);
             Note("按背包空位分批。三项预算中任一项为 0，只用库存。传送费另计。");
-            Note("三项预算均大于 0 时，全职业整单需另行确认采购上限。该上限代替本次预算，仅对本单生效。");
-            Note("商店按每批预算采购。水晶按整单水晶上限购买，单笔可超过每批预算。单项累计预算仍生效。");
+            Note("整单、职业、单档和首批均受三项预算限制。采购也不能超出试算金额。");
+            Note("仅向金币商店购买。碎晶、水晶和非店售材料请自备。");
         }
         else
         {
@@ -42116,65 +42328,106 @@ public sealed class CraftThousand : OmniModuleBase
             string name=job==0?"全职业":L("J"+job);
             if(Pill(name,job==scope,false,new Vector2(cell,0)) && job!=scope)
             {
-                scope=job;crystalShop=false;ClearChoice(s);
+                scope=job;showPurchases=false;ClearChoice(s);
                 if(job!=0){config.Job=job;config.Goal=2166+job-8;}
                 return job!=0;
             }
         }
         return false;
     }
-    private void SupplyBar(Runner s)
+    // Keep in sync with the 80-row CN shop breakdown. This reference assumes
+    // zero progress, no materials and all listed shops open. It never grants spend.
+    private void SupplyBar()
     {
-        if(scope!=0)return;
-        int mode=!crystalShop?0:crystalCross?2:1;
-        int next=mode;
-        RowTitle("水晶",6);
-        if(Pill("仅用库存",mode==0))next=0;
-        NextTo("本服购买");if(Pill("本服购买",mode==1))next=1;
-        NextTo("同区比价");if(Pill("同区比价",mode==2))next=2;
-        if(next!=mode)
+        (long amount,int count)=scope switch
         {
-            crystalShop=next!=0;crystalCross=next==2;
-            ClearChoice(s);
-        }
-        if(!crystalShop)
-        {
-            Note("水晶仅用库存。其他材料可按预算从金币商店购买。");
-            return;
-        }
-        InlineIfFits(19*Em);
-        if(Number("CrystalEach",crystalCeiling,1,9999,n=>crystalCeiling=n))ClearChoice(s);
-        Note("自动补充水晶仅适用于全职业整单。单项或首批制作请切换至「仅用库存」。");
+            8=>(2406050,9),9=>(6015500,10),10=>(10685000,10),11=>(2218150,9),
+            12=>(36072400,9),13=>(7079200,10),14=>(1834100,9),15=>(1541900,9),
+            _=>(67852300,75)
+        };
+        int bands=scope==0?GoalBands.TotalBands:GoalBands.BandsPerJob;
+        Text($"从零参考　{Money(amount)}");
+        Note($"已计价 {count} / {bands} 档，按商店全解锁、无库存、不复用产物计算。");
+        if(bands>count)Note($"另 {bands-count} 档需自备，未计价。可在成就页查看用料示例。");
+        Note("只向金币商店采购。碎晶、水晶自备，传送费另计。");
     }
-    private static string NeedLabel(ThousandEstimate.Line line,bool replenish)
+    private static string StockExample(uint id,int n)=>id switch
     {
-        if(line.Missing>0)
-            return replenish && line.Item is >=8 and <=13?$"补 {line.Missing:N0} 颗":$"缺 {line.Missing:N0} 个";
-        return line.Buy>0?$"买 {line.Buy:N0} 个　{Money(line.Gil)}":"库存足够";
+        141=>$"紫檀木材　紫檀原木 ×{3*n:N0}、风之碎晶 ×{6*n:N0}",
+        159=>$"琥珀　琥珀原石 ×{n:N0}、风之碎晶 ×{5*n:N0}",
+        164=>$"野猪革手箍　野猪革 ×{n:N0}、白钢锭 ×{n:N0}、土之碎晶 ×{4*n:N0}、风之碎晶 ×{4*n:N0}",
+        177=>$"植物成长剂4型　延龄草的球根 ×{n:N0}、水银 ×{n:N0}、岩盐 ×{n:N0}、水之水晶 ×{3*n:N0}（简易制作需作业精度 347）",
+        183=>$"罗兰莓奶酪　野牛奶 ×{2*n:N0}、罗兰莓 ×{n:N0}、火之碎晶 ×{5*n:N0}",
+        _=>""
+    };
+    private static void ShowLine(ThousandEstimate.Line line)
+    {
+        string amount=line.Buy>0 && line.Gil is long gil
+            ?$"买 {line.Buy:N0} × {gil/line.Buy:N0}"
+            :line.Missing>0?$"缺 {line.Missing:N0}":"无需采购";
+        Text(line.Name);
+        string stock=$"库存抵扣 {line.Held:N0}";
+        NextTo(stock,0);Text(stock);
+        NextTo(amount,0);Text(amount);
+        if(line.Buy>0){string price=Money(line.Gil);NextTo(price,0);Text(price);}
+        if(line.Buy>0 && line.Where.Length>0)Note(line.Where);
     }
-    private void ShowBill(ThousandEstimate.Summary plan,LongPlan.Row row,bool refill)
+    private void ShowBill(ThousandEstimate.Summary plan,LongPlan.Row row,ThousandEstimate.Summary forecast)
     {
-        if(row.Pick is not {Count:>0} pick || plan.BatchCount==0)
+        if(row.Left==0){Note("已完成");return;}
+        if(plan.BatchCount>0)
         {
-            Note(row.Left==0?"已完成":row.Note.Length>0?row.Note:plan.Note.Length>0?plan.Note:"请检查生产套装、商店解锁、水晶和预算。");
-            return;
+            Text($"单独制作 {plan.Left:N0} 次");
+            string cost=$"商店合计 {Money(plan.Gil)}";NextTo(cost,0);Text(cost);
+            Note($"首批　{plan.FirstName}");
+            string batch=$"× {plan.BatchCount:N0}　{Money(plan.BatchGil)}";NextTo(batch,0);Note(batch);
+            if(plan.RefillName.Length>0 && plan.RefillName!=plan.FirstName)
+                Note($"用完库存后制作{plan.RefillName}");
+            Note("本档用料合计（含首批）");
+            foreach(var line in plan.Lines)ShowLine(line);
         }
-        string name=plan.FirstName.Length>0?plan.FirstName:pick.Name;
-        Text($"首批　{name} × {plan.BatchCount:N0}");
-        if(plan.BatchGil.HasValue)
+        else
         {
-            string first=$"{Money(plan.BatchGil)}　约 {TimeLabel(plan.BatchSeconds)}";
-            NextTo(first,0);Note(first);
+            if(forecast.Gil!=null)
+            {
+                Note("整单内本档剩余店价参考");
+                string due=Money(forecast.Gil);NextTo(due,0);Note(due);
+            }
+            if(row.Note.Length>0)Note(row.Note);
+            else if(plan.Note.Length>0)Note(plan.Note);
+            foreach(var line in forecast.Lines.Where(l=>l.Missing>0))ShowLine(line);
         }
-        if(plan.RefillName.Length>0 && plan.RefillName!=name)
-            Note($"用完库存后制作{plan.RefillName}");
-        foreach(var line in plan.Lines)
+        if(plan.Left<row.Left)
         {
-            Text($"{line.Name}　已有 {line.Held:N0}");
-            string requirement=NeedLabel(line,refill);
-            NextTo(requirement,.5f);Text(requirement);
-            if(line.Buy>0 && line.Where.Length>0){NextTo(line.Where,0);Note(line.Where);}
+            Note($"还有 {row.Left-plan.Left:N0} 次未计入本次采购。");
+            string example=StockExample(row.Goal.Id,row.Left);
+            if(example.Length>0)
+            {
+                Note("没有全店购配方。自备示例按本档全部剩余次数计算，需已制作过并能简易制作。");
+                foreach(string part in example.Split(['　','、','（'],StringSplitOptions.RemoveEmptyEntries))
+                    Text(part.TrimEnd('）'));
+            }
         }
+    }
+    private void ShopList(ThousandEstimate.Summary[] bills)
+    {
+        if(billKey!=selection){billPage=0;billKey=selection;showPurchases=false;}
+        if(Pill(showPurchases?"收起明细":"采购明细")){showPurchases=!showPurchases;billPage=0;}
+        if(!showPurchases)return;
+        var purchases=bills.SelectMany(b=>b.Lines)
+            .GroupBy(l=>l.Item).Where(g=>g.Any(l=>l.Buy>0)).Select(g=>g.First(l=>l.Buy>0) with
+            {Buy=g.Sum(l=>l.Buy),Held=g.Sum(l=>l.Held),Gil=g.Sum(l=>l.Gil),Needed=g.Sum(l=>l.Needed)})
+            .OrderByDescending(l=>l.Gil).ThenBy(l=>l.Item).ToArray();
+        if(purchases.Length==0){Note("本次仅用库存。");return;}
+        int pages=(purchases.Length+3)/4;
+        billPage=Math.Clamp(billPage,0,pages-1);
+        if(pages>1)
+        {
+            Text($"第 {billPage+1} / {pages} 页");
+            if(billPage>0){NextTo("上一页");if(Pill("上一页"))billPage--;}
+            if(billPage+1<pages){NextTo("下一页");if(Pill("下一页"))billPage++;}
+        }
+        foreach(var line in purchases.Skip(4*billPage).Take(4))ShowLine(line);
     }
     private static string ShortTime(long? seconds)
     {
@@ -42182,9 +42435,9 @@ public sealed class CraftThousand : OmniModuleBase
         long n=seconds.Value;
         return n>=3600?$"{n/3600}小时{n/60%60:D2}分":n>=60?$"{n/60}分{n%60:D2}秒":$"{n}秒";
     }
-    private void AchievementRows(Runner s,LongPlan.Report plan,Runner.LongPage page,bool crystals)
+    private void AchievementRows(Runner s,LongPlan.Report plan,Runner.LongPage page)
     {
-        Note("点选成就可查看等级、首批用料和缺口。");
+        Note("点选成就查看本档单独试算。不同档可能共用库存，请勿相加。");
         if(Pill("未完成",hideDone))hideDone=true;
         NextTo("全部");if(Pill("全部",!hideDone))hideDone=false;
         NextTo("返回制作");if(Pill("返回制作")){tab=0;return;}
@@ -42204,14 +42457,14 @@ public sealed class CraftThousand : OmniModuleBase
                 void Column(string label,float weight)=>ImGui.TableSetupColumn(label,ImGuiTableColumnFlags.WidthStretch,weight);
                 Column("成就",slim?8.8f:11f);
                 if(!slim)Column("等级",5.5f);
-                Column("进度",8.1f);
-                if(!dense){Column("商店费用",6.5f);Column("制作时间",7.4f);}
+                Column("进度",9.4f);
+                if(!dense){Column("本次店价",7.5f);Column("制作时间",7.4f);}
                 ImGui.TableSetupScrollFreeze(0,1);ImGui.TableHeadersRow();
                 for(int j=0;j<plan.Rows.Length;j++)
                 {
                     var row=plan.Rows[j];var goal=row.Goal;
                     if(hideDone && row.Left==0)continue;
-                    var q=page.Estimates[j];
+                    var q=page.Standalone[j];
                     ImGui.TableNextRow();ImGui.TableSetColumnIndex(0);
                     ImGui.PushID((int)goal.Id);
                     try
@@ -42223,10 +42476,10 @@ public sealed class CraftThousand : OmniModuleBase
                     int col=1;
                     if(!slim){ImGui.TableSetColumnIndex(col++);ImGui.TextUnformatted($"{goal.LevelMin}–{goal.LevelMax}");}
                     ImGui.TableSetColumnIndex(col++);
-                    ImGui.TextUnformatted(row.Left==0?"已完成":$"{goal.Total-row.Left:N0} / 1,000");
+                    ImGui.TextUnformatted(row.Left==0?"已完成":$"{goal.Total-row.Left:N0} / {goal.Total:N0}");
                     if(!dense)
                     {
-                        bool ready=row.Left>0 && row.Pick is {Count:>0};
+                        bool ready=row.Left>0 && q.BatchCount>0;
                         ImGui.TableSetColumnIndex(col++);
                         ImGui.TextUnformatted(!ready?"—":q.Gil is long cost?$"{cost:N0}":"待估");
                         ImGui.TableSetColumnIndex(col);
@@ -42246,9 +42499,8 @@ public sealed class CraftThousand : OmniModuleBase
             string left=$"还需 {focus.Left:N0} 次";
             NextTo(left,0);Note(left);
         }
-        if(dense && focus.Left>0)Note($"{Money(page.Estimates[at].Gil)}　制作约 {TimeLabel(page.Estimates[at].Seconds)}");
-        ShowBill(page.Estimates[at],focus,crystals);
-        if(!crystals && focus.Left>0 && focus.Pick is {Count:>0} && Pill("只做这项"))
+        ShowBill(page.Standalone[at],focus,page.Forecast[at]);
+        if(focus.Left>0 && page.Standalone[at].BatchCount>0 && Pill("只做这项"))
         {selection=expandedGoal;tab=0;cleanRun=false;}
     }
     private static string KPercent(int confirmed,int total)=>total<=0?"待核对":
@@ -42262,7 +42514,7 @@ public sealed class CraftThousand : OmniModuleBase
             left+=row.Left;
             if(row.Left==0)finished++;
         }
-        int target=rows*1000;
+        int target=plan.Rows.Sum(r=>r.Goal.Total);
         if(target==0)return;
         Text($"{(scope==0?"已解锁职业":L("J"+scope))}　·　达标 {finished} / {rows} 档");
         string balance=$"还需 {left:N0} 次";
@@ -42271,162 +42523,126 @@ public sealed class CraftThousand : OmniModuleBase
         Note($"已读档位 {target-left:N0} / {target:N0} 次");
         string percent=KPercent(target-left,target);
         NextTo(percent,.5f);Note(percent);
-        if(scope==0 && rows<40)
+        if(scope==0 && rows<GoalBands.TotalBands)
         {
             var unread=Enumerable.Range(8,8).Where(job=>!plan.Rows.Any(row=>row.Goal.Job==(uint)job)).Select(job=>L("J"+job));
-            Note($"另有 {40-rows} 档未读取。{string.Join("、",unread)}尚未解锁或暂不可用。");
+            Note($"另有 {GoalBands.TotalBands-rows} 档未读取。{string.Join("、",unread)}尚未解锁或暂不可用。");
         }
         ImGui.Spacing();
     }
     private void ShowPlans(Runner s)
     {
         bool details=tab==1;
-        if(!details)SupplyBar(s);
         if(s.Counts is not {Long:{Result:{ } plan} page} || !s.KReady(config,scope))
         {
             if(KHasReceipt(s))KReceipt(s,false);
             else if(s.Counts?.Status is "LongNoJob")Note(L("LongNoJob"));
             else if(s.Counts is {Expired:true} or {IdentityLost:true} || s.Counts?.Status=="LongReady")
-                Note("当前清单暂不可用。请等角色空闲并重新试算。");
+                Note("清单需要更新。请等角色空闲并重新试算。");
             else if(s.Message is not ("" or "Idle" or "None" or "Ready" or "LongReady" or "ThousandDone"))
                 Note(L(s.Message));
             ImGui.Spacing();
-            if(details)Note("先读取成就，再查看每一档的进度和用料。");
-            else if(scope==0 && crystalShop)Note("余量不超过 3 颗或不够做下一件时，只买剩余缺口。");
-            else if(!KHasReceipt(s))Note("先试算，再开始。可在成就页选单项，整单按职业分批制作。");
+            SupplyBar();
             if(Pill("试算清单",true,true) && PreviewK(s,scope) && details)tab=1;
             const string hint="读取成就和背包，不花金币。";
             NextTo(hint,0);Note(hint);
             return;
         }
-        bool crystals=page.CrystalUnit>0;
         KOverview(plan);
-        if(details){AchievementRows(s,plan,page,crystals);return;}
+        if(details){AchievementRows(s,plan,page);return;}
         int i=Array.FindIndex(plan.Rows,r=>r.Goal.Id==selection);
         if(i<0)selection=0;
-        var first=i>=0?plan.Rows[i]:plan.Next;
-        var bill=i>=0?page.Standalone[i]:page.PlannedTotal;
-        if(bill==null)
-        {
-            Note("费用尚未核对，暂时无法开工。");
-            if(Pill("重新试算"))PreviewK(s,scope);
-            return;
-        }
-        int ready=plan.Rows.Count(x=>x.Pick is {Count:>0} && x.Left>0);
-        int missing=plan.Rows.Count(x=>x.Left>0)-ready;
-        bool complete=scope==0 && i<0;
-        ImGui.Spacing();
+        bool whole=scope==0 && i<0;
         if(i>=0)
         {
-            RowTitle("目标");
             Text(KTitle(selection));NextTo("全部可做");
             if(Pill("全部可做")){selection=0;cleanRun=false;return;}
         }
-        if(i<0 && ready==0)
+        int remaining=i<0?plan.Rows.Sum(r=>r.Left):plan.Rows[i].Left;
+        if(remaining==0)
         {
-            Text(missing>0?"暂时没有可制作的项目":"已读取的成就均已达标");
-            if(missing>0 && Pill("查看原因"))
-            {tab=1;hideDone=true;expandedGoal=plan.Rows.First(x=>x.Left>0).Goal.Id;return;}
-            NextTo("重新试算");if(Pill("重新试算"))PreviewK(s,scope);
+            Text("已读取的成就均已达标");
+            if(Pill("重新试算"))PreviewK(s,scope);
             return;
         }
-        string count=i<0?$"可做 {ready} 档　目标 {bill.Left:N0} 次":$"本档还需 {bill.Left:N0} 次";
-        Text(count);
-        string time=$"制作约 {TimeLabel(bill.Seconds)}";
-        NextTo(time,0);Text(time);
-        string shop=$"商店约 {Money(bill.Gil)}";
-        Text(shop);
-        long extra=complete?Runner.KExtra(page):0;
-        if(extra>0)
+        var rows=i<0?page.Estimates:[page.Standalone[i]];
+        var ready=rows.Where(q=>q.BatchCount>0).OrderBy(q=>q.Position).ToArray();
+        var bill=i<0?page.PlannedTotal:page.Standalone[i];
+        int included=bill?.Left??0;
+        if(i<0)
         {
-            string reserve=$"水晶最多 {Money(extra)}";
-            NextTo(reserve,0);Text(reserve);
+            var reference=page.Forecast.Where(q=>q.Left>0 && q.Gil!=null).ToArray();
+            int unknown=plan.Rows.Count(r=>r.Left>0)-reference.Length;
+            if(reference.Length>0)
+            {
+                Note($"剩余店价参考（{reference.Length} 档）");
+                string forecast=Money(reference.Sum(q=>q.Gil));NextTo(forecast,0);Note(forecast);
+            }
+            if(unknown>0)Note($"另 {unknown} 档缺少可核实的店价，未计入参考。");
+            int over=reference.Count(q=>q.Gil>config.GoalCap);
+            if(over>0)
+            {
+                Note($"有 {over} 档的剩余店价超过单项累计预算。");
+                Note($"当前每档上限 {Money(config.GoalCap)}，可在设置中调整。");
+            }
         }
-        if(first!=null && first.Pick is {Count:>0} pick)
+        if(page.RepeatHint.Length>0)Note(page.RepeatHint);
+        if(ready.Length>0 && bill?.Gil is long value)
         {
-            int index=Array.IndexOf(plan.Rows,first);
-            var line=i>=0?page.Standalone[i]:page.Estimates[index];
-            string product=line.FirstName.Length>0?line.FirstName:pick.Name;
-            Text($"首批　{L("J"+first.Goal.Job)} · {KTitle(first.Goal.Id)}");
-            Text($"{product} × {line.BatchCount:N0}");
+            Text($"本次可做 {ready.Length} 档　共 {included:N0} 次");
+            Note($"制作约 {TimeLabel(bill.Seconds)}");
+            string budget=$"预算 {Money(config.SessionCap)}";NextTo(budget,0);Note(budget);
+            Text("商店采购合计");
+            string total=Money(value);NextTo(total,0);Text(total);
+            Note("已抵扣库存。实际采购不超过此金额，复用产物可少花。传送费另计。");
+            ShopList(ready);
+        }
+        else Text("暂时没有可制作的项目");
+        if(included<remaining)
+        {
+            Note($"另 {remaining-included:N0} 次未计入本次采购。请核对库存、解锁、装备和预算。");
+            if(Pill("查看原因"))
+            {
+                int at=i>=0?i:Enumerable.Range(0,plan.Rows.Length).FirstOrDefault(j=>plan.Rows[j].Left>page.Estimates[j].Left,-1);
+                if(at>=0){tab=1;hideDone=true;expandedGoal=plan.Rows[at].Goal.Id;return;}
+            }
+            if(i<0 && page.MissingCrystals.Length>0)
+            {
+                NextTo("晶体缺口");if(Pill("晶体缺口"))showDeficit=!showDeficit;
+                if(showDeficit)Text(page.MissingCrystals);
+            }
+        }
+        if(ready.Length>0 && bill?.Gil is >=0 && bill.Gil<=config.SessionCap && !s.CleanupUnconfirmed)
+        {
+            var first=ready[0];
+            int index=Array.FindIndex(plan.Rows,r=>r.Goal.Id==first.Goal);
+            if(index<0)return;
+            var goal=plan.Rows[index].Goal;
+            var single=page.Standalone[index];
+            bool once=single.BatchCount>0 && single.BatchGil is >=0 && single.BatchGil<=config.SessionCap &&
+                single.BatchCount==first.BatchCount && single.FirstRecipe==first.FirstRecipe && single.BatchGil==first.BatchGil;
+            Text($"首批　{L("J"+goal.Job)} · {KTitle(goal.Id)}");
+            Text(first.FirstName);
+            string qty=$"× {first.BatchCount:N0}";NextTo(qty,0);Text(qty);
+            string firstCost=Money(first.BatchGil);NextTo(firstCost,0);Text(firstCost);
             NextTo("查看用料");
-            if(Pill("查看用料")){expandedGoal=first.Goal.Id;hideDone=true;tab=1;return;}
-        }
-        if(missing>0 && i<0)
-        {
-            Note($"{missing} 项暂时不能制作，未计入合计。");
-            NextTo("查看原因");if(Pill("查看原因")){tab=1;hideDone=true;expandedGoal=plan.Rows.First(x=>x.Left>0 && x.Pick is not {Count:>0}).Goal.Id;return;}
-        }
-        if(i<0 && page.MissingCrystals.Length>0 && !crystals)
-        {
-            Note("现有水晶不足以完成全部清单。");
-            NextTo("查看缺口");if(Pill("查看缺口"))showDeficit=!showDeficit;
-            if(showDeficit)Text(page.MissingCrystals);
-        }
-        if(first?.Pick is {Count:>0})
-        {
-            if(s.CleanupUnconfirmed){Note(L("CleanupUnconfirmed"));return;}
+            if(Pill("查看用料")){expandedGoal=goal.Id;hideDone=true;tab=1;return;}
             ImGui.Spacing();
-            int head=Array.IndexOf(plan.Rows,first);
-            var single=page.Standalone[head];
-            string zero=config.SessionCap==0?"本次预算":config.BatchCap==0?"每批预算":config.GoalCap==0?"单项累计预算":"";
-            bool inventoryOnly=zero.Length>0;
-            bool canFirst=!crystals && single.BatchCount>0 && single.BatchGil is >=0 && single.BatchGil<=config.SessionCap &&
-                (!inventoryOnly || single.BatchGil==0);
-            bool canRun=bill.Gil is >=0 && (i<0 || canFirst);
-            if(bill.Gil==null)Note("整单报价不完整。请核对材料和预算后重新试算。");
-            if(inventoryOnly && (bill.Gil is >0 || extra>0 || bill.BatchGil is >0))
+            OmniControls.Checkbox("丢弃本单成品（不可撤销）",ref cleanRun);
+            if(cleanRun)Note("保留优质品、旧库存和后续所需材料。记录不全时保留整批。");
+            string start=whole?"按报价制作":i>=0?"开始此项":"按清单制作";
+            Text($"「{start}」采购上限");
+            string limit=Money(bill.Gil);NextTo(limit,0);Text(limit);
+            if(Pill(start,true,true)){LaunchK(s,selection,cleanRun,false,whole);return;}
+            if(once)
             {
-                canRun=false;
-                Note($"{zero}为 0。请补足库存或在设置中调整预算，再重新试算。");
-                if(canFirst)Note("首批材料已备齐，可仅做首批，无需采购。");
+                NextTo("仅做首批");
+                if(Pill("仅做首批")){LaunchK(s,goal.Id,cleanRun,true);return;}
+                Note("仅做首批的采购上限");NextTo(firstCost,0);Note(firstCost);
             }
-            else if(complete && bill.Gil is long total && total>999999999-extra)
-            {canRun=false;Note("整单费用超过允许上限。请改选职业或单项制作。");}
-            if(canRun || canFirst)
-            {
-                OmniControls.Checkbox("丢弃本单成品（不可撤销）",ref cleanRun);
-                if(cleanRun)Note("保留优质品、旧库存和后续所需材料。\n背包新增记录不全时保留整批。");
-                string start=complete?"按报价制作":i>=0?"开始此项":"按清单制作";
-                if(canRun)
-                {
-                    if(complete && bill.Gil is long approved)
-                    {
-                        string grant=$"点「{start}」同意本单采购最多花 {Money(approved+extra)}";
-                        if(ImGui.CalcTextSize(grant).X+.5f*Em<=Width)Text(grant);
-                        else
-                        {
-                            Text($"点「{start}」即同意本单采购");
-                            Text("采购上限");
-                            string cap=Money(approved+extra);
-                            NextTo(cap,.5f);Text(cap);
-                        }
-                        if(approved+extra>0)
-                        {
-                            Note("整单采购上限代替本次预算，仅对本单生效。单项累计预算仍生效。");
-                            if(extra>0)Note("报价已含水晶。商店按每批预算采购，水晶按整单水晶上限购买，单笔可超过每批预算。");
-                        }
-                        Note("传送费另计。默认预算不变。");
-                    }
-                    else if(bill.Gil>config.SessionCap)
-                    {
-                        Note($"本次预算 {Money(config.SessionCap)}");
-                        const string hint="余额不足时会停止。";
-                        NextTo(hint,.5f);Note(hint);
-                    }
-                    if(Pill(start,true,true))
-                    {LaunchK(s,selection,cleanRun,false,complete);return;}
-                }
-                if(canFirst)
-                {
-                    if(canRun)NextTo("仅做首批");
-                    if(Pill("仅做首批")){LaunchK(s,selection,cleanRun,true);return;}
-                }
-                NextTo("重新试算");
-            }
-            else if(!complete && bill.Gil.HasValue && !inventoryOnly)
-                Note("首批费用未确认或超出本次预算，请检查材料与预算。");
+            else NextTo("重新试算");
         }
+        else if(s.CleanupUnconfirmed)Note(L("CleanupUnconfirmed"));
         if(Pill("重新试算"))PreviewK(s,scope);
     }
     public override bool DrawSettings()
@@ -42456,7 +42672,7 @@ public sealed class CraftThousand : OmniModuleBase
         ImGui.Spacing();
         if(tab==5)return KSettings(s);
         if(s.ThousandResumeNotice.Length>0)Note(s.ThousandResumeNotice);
-        Note("51–100 级制作成就　·　每档 1,000 次");
+        Note("1–100 级 · 八职业 80 档");
         if(JobBar(s))return true;
         ImGui.Spacing();
         if(s.KWaitingForFinish)Note(L(s.KWaitingMarketReceipt?"KMarketRelease":"KSettling"));
